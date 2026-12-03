@@ -4,8 +4,8 @@ manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
 description: >-
-  Antigravity-inspired multi-agent Swarm Control Center for Hermes Agent & Desktop:
-  run model-agnostic worker bots in parallel on a shared message board, inspect every
+  Model-agnostic multi-agent Swarm Control Center for Hermes Agent & Desktop:
+  run specialized worker bots in parallel on a shared message board, inspect every
   bot and its assigned piece live, and configure who handles what across all your
   available Hermes models.
 author: Kelcee Lari

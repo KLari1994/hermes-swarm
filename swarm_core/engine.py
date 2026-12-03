@@ -1,6 +1,6 @@
 """Core Swarm Engine for Hermes Swarm.
 
-Manages swarms, worker bots, shared message boards, channels, Antigravity-style plans/threads,
+Manages swarms, worker bots, shared message boards, channels, outcome-grouped plans/threads,
 and real model-agnostic worker execution via Hermes's public ``PluginContext.subagent_lifecycle``.
 """
 
@@ -1690,7 +1690,7 @@ class SwarmEngine:
             if self._steer_live_handle(wid, f"[Board #{seq} from @{clean_author} in #{clean_channel}]: {clean_body}"):
                 steered_count += 1
 
-        # Auto-extract Antigravity-style `Screenshot: <path> | <caption>` lines into the Progress Reel
+        # Auto-extract `Screenshot: <path> | <caption>` lines into the Progress Reel
         for match in _SCREENSHOT_RE.finditer(clean_body):
             img_path = (match.group(1) or "").strip()
             img_cap = (match.group(2) or "").strip()
