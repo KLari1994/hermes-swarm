@@ -247,6 +247,69 @@ class SwarmCoreTest(unittest.TestCase):
         attached = self.engine.attach_coordinator_session(snap["id"], "local-sess-123")
         self.assertEqual(attached["coordinator"]["session_id"], "local-sess-123")
 
+    def test_hybrid_profile_external_targets_and_progress_reel(self):
+        # Configure a profile role and an external custom-command role (using python3 echo as safe test CLI)
+        s = self.engine.get_settings()
+        s["roles"].append({
+            "id": "profile-coder",
+            "label": "Coder Profile",
+            "target_type": "profile",
+            "target_profile": "coder",
+            "accessory": "wrench",
+        })
+        s["roles"].append({
+            "id": "ext-echo",
+            "label": "External Test Runner",
+            "target_type": "external",
+            "external_adapter": "custom",
+            "external_command": f"{sys.executable} -c \"import sys; print('EXT_OK:' + sys.argv[1][:24])\" {{prompt}}",
+            "accessory": "terminal",
+        })
+        saved = self.engine.update_settings(s)
+        self.assertEqual(find_role(saved, "profile-coder")["target_type"], "profile")
+        self.assertEqual(find_role(saved, "ext-echo")["target_type"], "external")
+
+        # Launch the external CLI worker and verify it executes and auto-posts [done]
+        swarm = self.engine.create_swarm("Hybrid & Reel Test", goal_line="Verify external CLI + screenshots")
+        sid = swarm["id"]
+        res = self.engine.add_worker(
+            sid,
+            name="extbot",
+            role="ext-echo",
+            piece="Run external smoke",
+            brief="Verify external runner works.",
+            launch=True,
+        )
+        self.assertTrue(res["execution"]["launched"])
+        for _ in range(60):
+            snap = self.engine.get_swarm_snapshot(sid)
+            if snap["workers"][0]["status"] == "done":
+                break
+            time.sleep(0.05)
+        snap = self.engine.get_swarm_snapshot(sid)
+        w = snap["workers"][0]
+        self.assertEqual(w["status"], "done")
+        self.assertEqual(w["target_type"], "external")
+        self.assertIn("EXT_OK:", w["summary"])
+
+        # Screenshot Progress Reel: create a real tiny 1x1 PNG and test auto-extraction from board post!
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00"
+            b"\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        img_path = self.data_dir / "step1.png"
+        img_path.write_bytes(png_bytes)
+        self.engine.post_board_message(
+            sid,
+            author="extbot",
+            body=f"@coordinator Updated layout\nScreenshot: {img_path} | Header aligned cleanly",
+        )
+        frames = self.engine.get_reel_frames(sid, include_data_urls=True)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0]["caption"], "Header aligned cleanly")
+        self.assertTrue(frames[0]["data_url"].startswith("data:image/png;base64,"))
+
 
 if __name__ == "__main__":
     unittest.main()

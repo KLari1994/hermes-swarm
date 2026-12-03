@@ -8,9 +8,17 @@ Run multiple specialized worker bots in parallel on a shared message board, insp
 
 ## Features
 
-- **Pixel-Art Nous Research Girl Sprites** (no bees!):
-  - Hand-crafted 28×28 crisp pixel-art sprite modeled on Hermes's official `nous-girl-black.svg`, with natural staggered eye blinks, bouncing active animation, glowing role-tinted studio headphones (customizable hue per role!), and status badges (`working`, `done`, `failed`).
-  - **Live Pixel Swarm Stage** in the Overview tab: watch your Coordinator and every specialist Nous Girl bot at her workstation with live speech bubbles, model pills, and click-to-inspect/steer.
+- **Pixel-Art Nous Research Girl Sprites + Role Accessories**:
+  - Hand-crafted pixel-art Nous Research Girl modeled on Hermes's official `nous-girl-black.svg`, with staggered eye blinks, bouncing active animation, glowing role-tinted studio headphones (customizable hue), and **role-specific pixel accessories** (golden crown, compass, wrench, magnifying glass, emerald shield, open book, terminal pip).
+  - **Live Pixel Swarm Stage** (`Deck` | `Handoff Graph` | `Replay`): switch between the workstation deck, a spatial **Animated Handoff Graph** with pixel data-packets flying between communicating bots, and an **Event Replay Scrubber** to play back any swarm step-by-step.
+- **Hybrid Model + Hermes Profile + External CLI Routing ("Who handles what")**:
+  - Assign each role in **Settings → Plugins → Swarm** to:
+    1. Any authenticated **Hermes Model** (live `model.options` across Gemini, Anthropic, OpenAI/Codex, OpenRouter, etc.),
+    2. A named **Hermes Profile** (`~/.hermes/profiles/*` with its own `SOUL.md` & skills), or
+    3. An **External CLI Agent** (Claude Code, OpenAI Codex CLI, Devin CLI, Grok CLI, OpenCode, or custom command).
+  - Registers a native Hermes **`DelegationProvider` (`swarm-roles`)** supporting both model and profile routes (`/delegation swarm-roles`).
+- **Screenshot Progress Reel**:
+  - Automatically captures Antigravity-style `Screenshot: /abs/path.png | caption` board lines (and `swarm_add_screenshot` tool calls) into a **Progress Reel** with filmstrip navigation, **Before / After** split comparison, and slideshow playback (works over both local and remote SSH gateways!).
 - **Unified Hermes Package** (`plugin.yaml` + `__init__.py` + `dashboard/plugin_api.py` + `desktop/plugin.js` + `skills/swarm/SKILL.md`):
   - **Swarm Control Center (`/swarm` in Desktop sidebar)**:
     - **Overview**: Goal banner, active model mix, **Live Pixel Swarm Stage**, Attention/Needs-You cards, outcome-grouped Workstreams/Threads, one-click **Send Kickoff to Chat**, and **Export Markdown Report**.

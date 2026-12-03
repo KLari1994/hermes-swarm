@@ -26,13 +26,15 @@ A **Hermes Swarm** is a team of specialized worker bots collaborating through on
 | `swarm_switch_model` | Switch a worker's provider/model live (and optionally relaunch it) |
 | `swarm_kill_worker` | Stop and retire a worker permanently |
 | `swarm_update_plan` | Update the Overview's goal, outcome threads, attention items, milestones, or mark `status: "done"` |
+| `swarm_add_screenshot` | Attach a UI screenshot to the Swarm's visual Progress Reel (also auto-parsed from `Screenshot: /path.png \| caption`) |
 
 ## Operating playbook
 
 ### 1. Check role assignments & split the work cleanly
-1. Call `swarm_list_models` once if you want to see which models the user mapped to each role (`architect`, `builder`, `researcher`, `verifier`, `narrator`, or custom roles).
+1. Call `swarm_list_models` once to see which models, named Hermes profiles, or external CLI agents (Claude Code, Codex, Devin, etc.) the user mapped to each role (`architect`, `builder`, `researcher`, `verifier`, `narrator`, or custom roles).
 2. **Design out file collisions.** Never assign two `builder` bots to edit the same file at the same time. Split by independent file, module, service, or question.
 3. Keep the swarm lean — spawn only as many bots as have independent work, plus a `verifier` whenever code changes need a second pair of eyes.
+4. For UI or visual changes, instruct workers to flag screenshots on their own board line as `Screenshot: /absolute/path.png | short caption` (or call `swarm_add_screenshot`) so the Desktop **Progress Reel** builds automatically.
 
 ### 2. Create the swarm & spawn the roster
 1. Call `swarm_create(title="...", goal_line="...")`.

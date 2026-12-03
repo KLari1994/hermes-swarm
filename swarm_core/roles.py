@@ -1,4 +1,4 @@
-"""Default and customizable swarm role definitions ('Who handles what') + quick-start templates."""
+"""Default and customizable swarm role definitions ('Who handles what'), external adapters, and templates."""
 
 from __future__ import annotations
 
@@ -28,14 +28,77 @@ TOOLSET_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
+VALID_TARGET_TYPES = frozenset({"model", "profile", "external"})
+
+VALID_ACCESSORIES: dict[str, str] = {
+    "crown": "Crown (Coordinator)",
+    "compass": "Compass (Architect)",
+    "wrench": "Wrench (Builder)",
+    "magnifier": "Magnifying Glass (Researcher)",
+    "shield": "Emerald Shield (Verifier)",
+    "book": "Open Book (Narrator)",
+    "terminal": "Terminal Pip (External / CLI)",
+    "none": "None",
+}
+
+EXTERNAL_ADAPTERS: dict[str, dict[str, Any]] = {
+    "claude": {
+        "id": "claude",
+        "label": "Claude Code CLI",
+        "binary": "claude",
+        "argv": ["claude", "-p", "{prompt}", "--output-format", "text"],
+        "description": "Anthropic Claude Code CLI headless run.",
+    },
+    "codex": {
+        "id": "codex",
+        "label": "OpenAI Codex CLI",
+        "binary": "codex",
+        "argv": ["codex", "exec", "{prompt}"],
+        "description": "OpenAI Codex CLI headless execution.",
+    },
+    "devin": {
+        "id": "devin",
+        "label": "Devin CLI",
+        "binary": "devin",
+        "argv": ["devin", "-p", "{prompt}"],
+        "description": "Cognition Devin CLI task dispatch.",
+    },
+    "grok": {
+        "id": "grok",
+        "label": "Grok Build CLI",
+        "binary": "grok",
+        "argv": ["grok", "-p", "{prompt}"],
+        "description": "xAI Grok CLI prompt execution.",
+    },
+    "opencode": {
+        "id": "opencode",
+        "label": "OpenCode CLI",
+        "binary": "opencode",
+        "argv": ["opencode", "run", "{prompt}"],
+        "description": "OpenCode CLI agent run.",
+    },
+    "custom": {
+        "id": "custom",
+        "label": "Custom CLI Command",
+        "binary": "",
+        "argv": [],
+        "description": "Run a custom CLI template containing {prompt} (tokenized safely without a shell).",
+    },
+}
+
 DEFAULT_ROLES: list[dict[str, Any]] = [
     {
         "id": "coordinator",
         "label": "Coordinator",
         "icon": "organization",
         "hue": 38,
+        "accessory": "crown",
         "builtin": True,
         "description": "Plans the swarm, splits work into non-colliding pieces, reviews board results, and answers the user.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "",
@@ -50,8 +113,13 @@ DEFAULT_ROLES: list[dict[str, Any]] = [
         "label": "Architect / Planner",
         "icon": "compass",
         "hue": 262,
+        "accessory": "compass",
         "builtin": True,
         "description": "Maps the codebase, designs interfaces, and writes implementation plans before builders start.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "high",
@@ -66,8 +134,13 @@ DEFAULT_ROLES: list[dict[str, Any]] = [
         "label": "Builder / Coder",
         "icon": "code",
         "hue": 217,
+        "accessory": "wrench",
         "builtin": True,
         "description": "Implements code changes, fixes bugs, and runs local tests inside its assigned piece.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "",
@@ -82,8 +155,13 @@ DEFAULT_ROLES: list[dict[str, Any]] = [
         "label": "Researcher",
         "icon": "search",
         "hue": 172,
+        "accessory": "magnifier",
         "builtin": True,
         "description": "Investigates questions, audits code or docs, and posts structured findings with citations.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "",
@@ -98,8 +176,13 @@ DEFAULT_ROLES: list[dict[str, Any]] = [
         "label": "Verifier / Reviewer",
         "icon": "verified",
         "hue": 142,
+        "accessory": "shield",
         "builtin": True,
         "description": "Checks other workers' diffs, runs tests, catches edge cases, and reports issues to the author.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "high",
@@ -114,8 +197,13 @@ DEFAULT_ROLES: list[dict[str, Any]] = [
         "label": "Narrator / Summarizer",
         "icon": "book",
         "hue": 330,
+        "accessory": "book",
         "builtin": True,
         "description": "Distills board activity into crisp threads, progress updates, and attention items for the UI.",
+        "target_type": "model",
+        "target_profile": "",
+        "external_adapter": "",
+        "external_command": "",
         "provider": "",
         "model": "",
         "reasoning_effort": "low",
@@ -183,7 +271,7 @@ DEFAULT_DEFAULTS: dict[str, Any] = {
 
 def default_settings() -> dict[str, Any]:
     return {
-        "version": 1,
+        "version": 2,
         "roles": deepcopy(DEFAULT_ROLES),
         "defaults": deepcopy(DEFAULT_DEFAULTS),
     }
@@ -251,18 +339,39 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
             effort = str(item.get("reasoning_effort") or "").strip().lower()
             if effort not in {"", "none", "minimal", "low", "medium", "high", "xhigh"}:
                 effort = ""
-            default_hue = builtin_map[rid]["hue"] if rid in builtin_map else ((idx * 57 + 200) % 360)
+            b_role = builtin_map.get(rid)
+            default_hue = b_role["hue"] if b_role else ((idx * 57 + 200) % 360)
             try:
                 hue = int(item.get("hue", default_hue)) % 360
             except (TypeError, ValueError):
                 hue = default_hue
+
+            default_acc = b_role["accessory"] if b_role else "wrench"
+            acc = str(item.get("accessory") or default_acc).strip().lower()
+            if acc not in VALID_ACCESSORIES:
+                acc = default_acc
+
+            ttype = str(item.get("target_type") or "model").strip().lower()
+            if ttype not in VALID_TARGET_TYPES:
+                ttype = "model"
+            tprof = str(item.get("target_profile") or "").strip()[:64]
+            ext_adapter = str(item.get("external_adapter") or "").strip().lower()
+            if ext_adapter and ext_adapter not in EXTERNAL_ADAPTERS:
+                ext_adapter = "custom"
+            ext_cmd = str(item.get("external_command") or "").strip()[:400]
+
             sanitized_roles.append({
                 "id": rid,
                 "label": str(item.get("label") or rid.replace("-", " ").title()).strip()[:64],
                 "icon": str(item.get("icon") or "hubot").strip()[:40],
                 "hue": hue,
+                "accessory": acc,
                 "builtin": rid in builtin_map,
                 "description": str(item.get("description") or "").strip()[:280],
+                "target_type": ttype,
+                "target_profile": tprof,
+                "external_adapter": ext_adapter,
+                "external_command": ext_cmd,
                 "provider": str(item.get("provider") or "").strip()[:80],
                 "model": str(item.get("model") or "").strip()[:160],
                 "reasoning_effort": effort,

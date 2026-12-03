@@ -80,6 +80,128 @@ const ROLE_HUES = {
   narrator: 330,
 }
 
+const DEFAULT_ROLE_ACCESSORY = {
+  coordinator: 'crown',
+  architect: 'compass',
+  builder: 'wrench',
+  researcher: 'magnifier',
+  verifier: 'shield',
+  narrator: 'book',
+}
+
+// 9x9 / 9x5 crisp pixel accessories placed cleanly on a 32x32 canvas
+const ACCESSORY_GRIDS = {
+  crown: {
+    x: 11,
+    y: 0,
+    backed: false,
+    rows: [
+      '.A..A..A.',
+      'AA.AAA.AA',
+      'ALALALALA',
+      'AAAAAAAAA',
+      'KKKKKKKKK',
+    ],
+  },
+  compass: {
+    x: 22,
+    y: 22,
+    backed: true,
+    rows: [
+      '....K....',
+      '...KAK...',
+      '..KALAK..',
+      '..KA.AK..',
+      '.KA...AK.',
+      '.KL...LK.',
+      'KA.....AK',
+      'K.......K',
+    ],
+  },
+  wrench: {
+    x: 22,
+    y: 22,
+    backed: true,
+    rows: [
+      '.....KK..',
+      '....KAAK.',
+      '....KALAK',
+      '...KAAKK.',
+      '..KAAK...',
+      '.KAAK....',
+      'KALK.....',
+      'KKK......',
+    ],
+  },
+  magnifier: {
+    x: 22,
+    y: 22,
+    backed: true,
+    rows: [
+      '..KKKK...',
+      '.KAFLAK..',
+      '.KFFAAK..',
+      '.KAAAKK..',
+      '..KKKKAK.',
+      '.....KAK.',
+      '......KAK',
+      '.......KK',
+    ],
+  },
+  shield: {
+    x: 22,
+    y: 22,
+    backed: true,
+    rows: [
+      '.KKKKKKK.',
+      'KAAAAAAAK',
+      'KAAAAFLAK',
+      'KAAAFAAAK',
+      'KAFKAAAK.',
+      '.KAAFAKK.',
+      '..KAAAK..',
+      '...KKK...',
+    ],
+  },
+  book: {
+    x: 22,
+    y: 23,
+    backed: true,
+    rows: [
+      '.KKK.KKK.',
+      'KFFFKFFFK',
+      'KFLFKFLFK',
+      'KFFFKFFFK',
+      'KAAAKAAAK',
+      'KFFFKFFFK',
+      'KKKKKKKKK',
+    ],
+  },
+  terminal: {
+    x: 22,
+    y: 23,
+    backed: true,
+    rows: [
+      'KKKKKKKKK',
+      'KAKKKKKKK',
+      'KKAKKKKKK',
+      'KAKKLLKKK',
+      'KKKKKKKKK',
+      'KKKKKKKKK',
+    ],
+  },
+}
+
+function accessoryForRole(roleId, rolesList, targetType) {
+  if (targetType === 'external') return 'terminal'
+  if (Array.isArray(rolesList)) {
+    const found = rolesList.find(r => r.id === roleId)
+    if (found && found.accessory) return found.accessory
+  }
+  const key = String(roleId || 'builder').toLowerCase()
+  return DEFAULT_ROLE_ACCESSORY[key] || 'wrench'
+}
+
 function hueForRole(roleId, rolesList) {
   if (Array.isArray(rolesList)) {
     const found = rolesList.find(r => r.id === roleId)
@@ -480,6 +602,104 @@ const SWARM_CSS = `
   margin-bottom: 4px;
 }
 
+/* Handoff Graph & Event Replay */
+.hs-graph-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 300px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-border, color-mix(in srgb, currentColor 14%, transparent));
+  background: color-mix(in srgb, var(--ui-bg, Canvas) 88%, var(--ui-surface, transparent));
+  overflow: hidden;
+}
+.hs-graph-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.hs-edge-active {
+  stroke-dasharray: 5 4;
+  animation: hs-dash 1.2s linear infinite;
+}
+.hs-replay-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-border, color-mix(in srgb, currentColor 15%, transparent));
+  background: color-mix(in srgb, var(--ui-bg, Canvas) 82%, var(--ui-surface, transparent));
+  flex-wrap: wrap;
+}
+.hs-reel-stage {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border, color-mix(in srgb, currentColor 15%, transparent));
+  background: color-mix(in srgb, var(--ui-bg, Canvas) 90%, var(--ui-surface, transparent));
+}
+.hs-reel-img {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.hs-reel-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px;
+}
+.hs-reel-thumb {
+  flex: 0 0 116px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid var(--ui-border, color-mix(in srgb, currentColor 16%, transparent));
+  background: var(--ui-surface, transparent);
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.hs-reel-thumb[data-active="1"] {
+  border-color: var(--ui-accent, currentColor);
+}
+.hs-reel-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px;
+}
+@media (max-width: 720px) {
+  .hs-reel-compare { grid-template-columns: 1fr; }
+}
+.hs-seg {
+  display: inline-flex;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border, color-mix(in srgb, currentColor 18%, transparent));
+  overflow: hidden;
+  background: var(--ui-bg, transparent);
+}
+.hs-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--ui-text-secondary, currentColor);
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hs-seg button[data-active="1"] {
+  background: var(--ui-accent, currentColor);
+  color: var(--ui-accent-foreground, var(--ui-bg, Canvas));
+}
+
+@keyframes hs-dash {
+  to { stroke-dashoffset: -18; }
+}
 @keyframes hs-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.85); }
@@ -503,14 +723,22 @@ const SWARM_CSS = `
 
 // ── Pixel Nous Research Girl Sprite Component ────────────────────────────────
 
-function NousGirlSprite({ size = 36, role = 'builder', status = 'waiting', roles = null, seed = '', animate = true }) {
+function NousGirlSprite({
+  size = 36,
+  role = 'builder',
+  status = 'waiting',
+  roles = null,
+  seed = '',
+  animate = true,
+  accessory = null,
+  targetType = 'model',
+}) {
   const [blinking, setBlinking] = useState(false)
 
   useEffect(() => {
     if (!animate || status === 'killed' || size < 22) return
     let active = true
     let timer = null
-    // Deterministic phase stagger so multiple Nous Girls blink naturally out of sync
     let offset = 0
     for (let i = 0; i < seed.length; i++) offset += seed.charCodeAt(i) * 37
     const schedule = first => {
@@ -533,6 +761,8 @@ function NousGirlSprite({ size = 36, role = 'builder', status = 'waiting', roles
   }, [animate, status, size, seed])
 
   const hue = hueForRole(role, roles)
+  const accKey = accessory || accessoryForRole(role, roles, targetType)
+  const accSpec = size >= 24 && accKey && accKey !== 'none' ? ACCESSORY_GRIDS[accKey] : null
   const compiled = blinking ? SPRITE_BLINK : SPRITE_OPEN
   const inkFill = 'hsl(225 25% 10%)'
   const faceFill = 'hsl(220 35% 97%)'
@@ -545,13 +775,14 @@ function NousGirlSprite({ size = 36, role = 'builder', status = 'waiting', roles
         ? 'hsl(0 88% 72%)'
         : `hsl(${hue} 96% 84%)`
   const haloFill = 'color-mix(in srgb, var(--ui-text, currentColor) 26%, transparent)'
+  const badgeBg = 'color-mix(in srgb, var(--ui-bg, Canvas) 92%, var(--ui-surface, transparent))'
 
   const colorFor = ch => {
     if (ch === 'K' || ch === 'E') return inkFill
     if (ch === 'F' || ch === 'S' || ch === 'W') return faceFill
     if (ch === 'B') return blushFill
-    if (ch === 'H') return headFill
-    if (ch === 'G') return ledFill
+    if (ch === 'H' || ch === 'A') return headFill
+    if (ch === 'G' || ch === 'L') return ledFill
     return inkFill
   }
 
@@ -559,6 +790,43 @@ function NousGirlSprite({ size = 36, role = 'builder', status = 'waiting', roles
     'hs-sprite-wrap' +
     (animate && status === 'working' ? ' hs-sprite-working' : '') +
     (status === 'killed' ? ' hs-sprite-killed' : '')
+
+  const ox = 2
+  const oy = 3
+
+  const accNodes = []
+  if (accSpec) {
+    if (accSpec.backed) {
+      accNodes.push(
+        h('rect', {
+          key: 'acc-bg',
+          x: accSpec.x - 1,
+          y: accSpec.y - 1,
+          width: 11,
+          height: accSpec.rows.length + 2,
+          rx: 1.5,
+          fill: badgeBg,
+          opacity: 0.94,
+        })
+      )
+    }
+    accSpec.rows.forEach((row, ry) => {
+      for (let rx = 0; rx < row.length; rx++) {
+        const ch = row[rx]
+        if (ch === '.') continue
+        accNodes.push(
+          h('rect', {
+            key: `a-${ry}-${rx}`,
+            x: accSpec.x + rx,
+            y: accSpec.y + ry,
+            width: 1,
+            height: 1,
+            fill: colorFor(ch),
+          })
+        )
+      }
+    })
+  }
 
   return h('span', {
     className: wrapClass,
@@ -568,40 +836,46 @@ function NousGirlSprite({ size = 36, role = 'builder', status = 'waiting', roles
     h('svg', {
       width: size,
       height: size,
-      viewBox: '0 0 28 28',
+      viewBox: '0 0 32 32',
       shapeRendering: 'crispEdges',
       style: { display: 'block', imageRendering: 'pixelated' },
     },
-      // Subtle rim so jet-black anime hair reads crisply on dark cards
       ...compiled.haloRuns.map(([x, y, w], idx) =>
-        h('rect', { key: `h${idx}`, x, y, width: w, height: 1, fill: haloFill })
+        h('rect', { key: `h${idx}`, x: x + ox, y: y + oy, width: w, height: 1, fill: haloFill })
       ),
       ...compiled.runs.map(([x, y, w, ch], idx) =>
         h('rect', {
           key: `p${idx}`,
-          x,
-          y,
+          x: x + ox,
+          y: y + oy,
           width: w,
           height: 1,
           fill: colorFor(ch),
           className: ch === 'G' && status === 'working' ? 'hs-sprite-led' : undefined,
         })
       ),
-      // Pixel status sparkles (working = animated cyan/role sparks, done = green check star, failed = red !)
+      ...accNodes,
+      // Hybrid profile pip (bottom-left) when running a named Hermes profile
+      targetType === 'profile' && size >= 28 && h('g', null,
+        h('rect', { x: 1, y: 24, width: 6, height: 6, rx: 1, fill: badgeBg, opacity: 0.94 }),
+        h('rect', { x: 2, y: 25, width: 4, height: 4, fill: headFill }),
+        h('rect', { x: 3, y: 26, width: 2, height: 2, fill: faceFill })
+      ),
+      // Live status indicator top-right
       status === 'working' && size >= 28 && h('g', { className: 'hs-spark' },
-        h('rect', { x: 22, y: 3, width: 2, height: 2, fill: ledFill }),
-        h('rect', { x: 25, y: 6, width: 2, height: 2, fill: headFill })
+        h('rect', { x: 25, y: 3, width: 2, height: 2, fill: ledFill }),
+        h('rect', { x: 28, y: 6, width: 2, height: 2, fill: headFill })
       ),
       status === 'done' && size >= 28 && h('g', null,
-        h('rect', { x: 22, y: 2, width: 5, height: 5, fill: 'hsl(142 70% 42%)' }),
-        h('rect', { x: 23, y: 4, width: 1, height: 2, fill: faceFill }),
-        h('rect', { x: 24, y: 5, width: 1, height: 1, fill: faceFill }),
-        h('rect', { x: 25, y: 3, width: 1, height: 2, fill: faceFill })
+        h('rect', { x: 25, y: 2, width: 5, height: 5, fill: 'hsl(142 70% 42%)' }),
+        h('rect', { x: 26, y: 4, width: 1, height: 2, fill: faceFill }),
+        h('rect', { x: 27, y: 5, width: 1, height: 1, fill: faceFill }),
+        h('rect', { x: 28, y: 3, width: 1, height: 2, fill: faceFill })
       ),
       status === 'failed' && size >= 28 && h('g', { className: 'hs-spark' },
-        h('rect', { x: 22, y: 2, width: 5, height: 6, fill: 'hsl(0 78% 52%)' }),
-        h('rect', { x: 24, y: 3, width: 1, height: 2, fill: faceFill }),
-        h('rect', { x: 24, y: 6, width: 1, height: 1, fill: faceFill })
+        h('rect', { x: 25, y: 2, width: 5, height: 6, fill: 'hsl(0 78% 52%)' }),
+        h('rect', { x: 27, y: 3, width: 1, height: 2, fill: faceFill }),
+        h('rect', { x: 27, y: 6, width: 1, height: 1, fill: faceFill })
       )
     )
   )
@@ -711,6 +985,20 @@ function formatModelBadge(provider, model) {
     return `${p} · ${shortM}`
   }
   return p || m
+}
+
+function formatTargetBadge(obj) {
+  if (!obj) return 'inherit active'
+  const t = obj.target_type || 'model'
+  if (t === 'profile') {
+    const pname = obj.target_profile || (obj.target_label || '').replace(/^profile:/, '')
+    return pname ? `profile:${pname}` : 'profile (unset)'
+  }
+  if (t === 'external') {
+    const ext = obj.external_adapter || (obj.target_label || '').replace(/^ext:/, '') || 'custom'
+    return `ext:${ext}`
+  }
+  return formatModelBadge(obj.provider, obj.model)
 }
 
 function statusPillClass(status) {
@@ -991,8 +1279,10 @@ function SettingsRolesPage() {
   }, [stateData, draft])
 
   const catalog = liveCatalog || (stateData && normalizeModelCatalog(stateData.models)) || { providers: [] }
+  const targets = (stateData && stateData.targets) || { profiles: [], external_adapters: [] }
   const roles = (draft && draft.roles) || []
   const presets = (draft && draft.toolset_presets) || {}
+  const accessories = (draft && draft.accessories) || {}
 
   const updateRole = (idx, patch) => {
     setDraft(prev => {
@@ -1108,7 +1398,15 @@ function SettingsRolesPage() {
               h('div', { key: role.id, className: 'hs-card hs-col', style: { gap: '10px' } },
                 h('div', { className: 'hs-between hs-wrap' },
                   h('div', { className: 'hs-row' },
-                    h(NousGirlSprite, { size: 40, role: role.id, status: 'waiting', roles, seed: role.id }),
+                    h(NousGirlSprite, {
+                      size: 46,
+                      role: role.id,
+                      status: 'waiting',
+                      roles,
+                      seed: role.id,
+                      accessory: role.accessory,
+                      targetType: role.target_type || 'model',
+                    }),
                     h('div', null,
                       h('div', { style: { fontWeight: 600 } }, role.label, ' ', h('span', { className: 'hs-mono hs-muted', style: { fontSize: '11px' } }, `(${role.id})`)),
                       h('div', { className: 'hs-muted', style: { fontSize: '11.5px' } }, role.description)
@@ -1116,7 +1414,7 @@ function SettingsRolesPage() {
                   ),
                   h('div', { className: 'hs-row' },
                     h('span', { className: 'hs-pill hs-mono hs-pill-role', style: { '--hs-hue': hueForRole(role.id, roles) } },
-                      formatModelBadge(role.provider, role.model)
+                      formatTargetBadge(role)
                     ),
                     !role.builtin && h('button', {
                       type: 'button',
@@ -1125,14 +1423,90 @@ function SettingsRolesPage() {
                     }, iconEl('trash', 12), 'Remove')
                   )
                 ),
-                h(ModelSelector, {
+
+                // 3-way Execution Backend Selector (Model | Hermes Profile | External CLI)
+                role.id !== 'coordinator' && h('div', { className: 'hs-row hs-wrap', style: { gap: '8px' } },
+                  h('span', { className: 'hs-label', style: { marginBottom: 0 } }, 'Runs on:'),
+                  h('div', { className: 'hs-seg' },
+                    ...[['model', 'Hermes Model'], ['profile', 'Hermes Profile'], ['external', 'External CLI']].map(([k, lbl]) =>
+                      h('button', {
+                        key: k,
+                        type: 'button',
+                        'data-active': (role.target_type || 'model') === k ? '1' : '0',
+                        onClick: () => updateRole(idx, { target_type: k }),
+                      }, lbl)
+                    )
+                  )
+                ),
+
+                (role.target_type || 'model') === 'model' && h(ModelSelector, {
                   catalog,
                   provider: role.provider || '',
                   model: role.model || '',
                   onChange: (prov, mod) => updateRole(idx, { provider: prov, model: mod }),
                 }),
+
+                role.target_type === 'profile' && h('div', { className: 'hs-row hs-wrap', style: { gap: '8px' } },
+                  h('div', { style: { flex: '1.3 1 200px' } },
+                    h('label', { className: 'hs-label' }, 'Named Hermes Profile (~/.hermes/profiles/)'),
+                    (targets.profiles && targets.profiles.length > 0)
+                      ? h('select', {
+                          className: 'hs-select',
+                          value: role.target_profile || '',
+                          onChange: e => updateRole(idx, { target_profile: e.target.value }),
+                        },
+                          h('option', { value: '' }, 'Select a Hermes profile…'),
+                          ...targets.profiles.map(p =>
+                            h('option', { key: p.name, value: p.name },
+                              `${p.name}${p.model ? ` (${p.model})` : ''}${p.has_soul ? ' · SOUL' : ''}`
+                            )
+                          )
+                        )
+                      : h('input', {
+                          className: 'hs-input',
+                          placeholder: 'Enter profile name (e.g. coder, qa, security)',
+                          value: role.target_profile || '',
+                          onChange: e => updateRole(idx, { target_profile: e.target.value }),
+                        })
+                  ),
+                  h('div', { style: { flex: '1 1 200px' } },
+                    h('label', { className: 'hs-label' }, 'Profile Behavior'),
+                    h('div', { className: 'hs-muted', style: { fontSize: '11.5px', paddingTop: '4px' } },
+                      'Runs with that profile’s own SOUL.md, skills, credentials, and model.'
+                    )
+                  )
+                ),
+
+                role.target_type === 'external' && h('div', { className: 'hs-col', style: { gap: '8px' } },
+                  h('div', { className: 'hs-row hs-wrap', style: { gap: '8px' } },
+                    h('div', { style: { flex: '1 1 200px' } },
+                      h('label', { className: 'hs-label' }, 'External CLI / Agent Adapter'),
+                      h('select', {
+                        className: 'hs-select',
+                        value: role.external_adapter || 'claude',
+                        onChange: e => updateRole(idx, { external_adapter: e.target.value }),
+                      },
+                        ...(targets.external_adapters || []).map(a =>
+                          h('option', { key: a.id, value: a.id },
+                            `${a.label}${a.binary ? (a.available ? ' ✓ installed' : ' (not on PATH)') : ''}`
+                          )
+                        )
+                      )
+                    ),
+                    (role.external_adapter === 'custom') && h('div', { style: { flex: '2 1 260px' } },
+                      h('label', { className: 'hs-label' }, 'Custom Command Template (use {prompt})'),
+                      h('input', {
+                        className: 'hs-input hs-mono',
+                        placeholder: 'e.g. grok -p {prompt}',
+                        value: role.external_command || '',
+                        onChange: e => updateRole(idx, { external_command: e.target.value }),
+                      })
+                    )
+                  )
+                ),
+
                 h('div', { className: 'hs-row hs-wrap', style: { gap: '10px' } },
-                  h('div', { style: { flex: '1 1 150px' } },
+                  h('div', { style: { flex: '1 1 130px' } },
                     h('label', { className: 'hs-label' }, 'Reasoning Effort'),
                     h('select', {
                       className: 'hs-select',
@@ -1146,7 +1520,7 @@ function SettingsRolesPage() {
                       h('option', { value: 'xhigh' }, 'Extra high')
                     )
                   ),
-                  h('div', { style: { flex: '1.5 1 180px' } },
+                  h('div', { style: { flex: '1.2 1 150px' } },
                     h('label', { className: 'hs-label' }, 'Toolset Scope'),
                     h('select', {
                       className: 'hs-select',
@@ -1158,8 +1532,20 @@ function SettingsRolesPage() {
                       )
                     )
                   ),
-                  h('div', { style: { flex: '0.8 1 120px' } },
-                    h('label', { className: 'hs-label' }, `Headphone Accent (${role.hue ?? hueForRole(role.id, roles)}°)`),
+                  h('div', { style: { flex: '1.1 1 140px' } },
+                    h('label', { className: 'hs-label' }, 'Pixel Accessory'),
+                    h('select', {
+                      className: 'hs-select',
+                      value: role.accessory || accessoryForRole(role.id, roles, role.target_type),
+                      onChange: e => updateRole(idx, { accessory: e.target.value }),
+                    },
+                      ...Object.entries(accessories).map(([k, lbl]) =>
+                        h('option', { key: k, value: k }, lbl)
+                      )
+                    )
+                  ),
+                  h('div', { style: { flex: '0.9 1 120px' } },
+                    h('label', { className: 'hs-label' }, `Headphone Hue (${role.hue ?? hueForRole(role.id, roles)}°)`),
                     h('input', {
                       type: 'range',
                       min: 0,
@@ -1475,9 +1861,251 @@ function NewSwarmForm({ settings, onCreated, onCancel }) {
 
 // ── Live Pixel Swarm Stage (Visual Crew Floorplan) ───────────────────────────
 
-function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
+// ── Spatial Handoff Graph & Event Replay (#3) ────────────────────────────────
+
+function buildHandoffEdges(messages, workerNames) {
+  const validNodes = new Set(['coordinator', ...workerNames])
+  const edgeMap = new Map()
+  for (const m of messages) {
+    const src = validNodes.has(m.author) ? m.author : 'coordinator'
+    const targets = []
+    for (const raw of (m.mentions || [])) {
+      if (raw === 'all') {
+        for (const w of workerNames) {
+          if (w !== src) targets.push(w)
+        }
+      } else if (validNodes.has(raw) && raw !== src) {
+        targets.push(raw)
+      }
+    }
+    if (targets.length === 0 && src !== 'coordinator') {
+      targets.push('coordinator')
+    }
+    for (const dst of targets) {
+      const key = `${src}->${dst}`
+      const cur = edgeMap.get(key) || { src, dst, count: 0, lastSeq: 0, lastBody: '', isDone: false }
+      cur.count += 1
+      cur.lastSeq = m.seq
+      cur.lastBody = m.body
+      cur.isDone = Boolean(m.is_done)
+      edgeMap.set(key, cur)
+    }
+  }
+  return Array.from(edgeMap.values())
+}
+
+function HandoffGraphView({ swarm, roles, replaySeq, onSelectBot, onJumpSeq }) {
+  const workers = swarm.workers || []
+  const allMsgs = swarm.messages || []
+  const visibleMsgs = useMemo(
+    () => (replaySeq != null ? allMsgs.filter(m => m.seq <= replaySeq) : allMsgs),
+    [allMsgs, replaySeq]
+  )
+  const latestMsg = visibleMsgs.length > 0 ? visibleMsgs[visibleMsgs.length - 1] : null
+  const workerNames = useMemo(() => workers.map(w => w.name), [workers])
+  const edges = useMemo(() => buildHandoffEdges(visibleMsgs, workerNames), [visibleMsgs, workerNames])
+
+  // Compute node coordinates in a responsive 760 x H SVG coordinate system
+  const W = 760
+  const count = workers.length
+  const rows = count <= 4 ? 1 : 2
+  const H = rows === 1 ? 300 : 410
+
+  const coords = useMemo(() => {
+    const map = { coordinator: { x: W / 2, y: 66, role: 'coordinator', status: swarm.status === 'done' ? 'done' : 'working', targetType: 'model', label: 'coordinator', sub: formatModelBadge(swarm.coordinator?.provider, swarm.coordinator?.model) } }
+    if (count === 0) return map
+    const firstRow = rows === 1 ? workers : workers.slice(0, Math.ceil(count / 2))
+    const secondRow = rows === 1 ? [] : workers.slice(Math.ceil(count / 2))
+
+    const placeRow = (list, yPos) => {
+      const pad = 92
+      const span = Math.max(1, W - pad * 2)
+      list.forEach((w, i) => {
+        const x = list.length === 1 ? W / 2 : pad + (span * i) / (list.length - 1)
+        let st = w.status
+        if (replaySeq != null) {
+          const wMsgs = visibleMsgs.filter(m => m.author === w.name)
+          const wasBriefed = visibleMsgs.some(m => (m.mentions || []).includes(w.name))
+          if (wMsgs.some(m => m.is_done)) st = 'done'
+          else if (wasBriefed || wMsgs.length > 0) st = 'working'
+          else st = 'waiting'
+        }
+        map[w.name] = {
+          x,
+          y: yPos,
+          role: w.role_id,
+          status: st,
+          targetType: w.target_type || 'model',
+          label: `@${w.name}`,
+          sub: formatTargetBadge(w),
+          worker: w,
+        }
+      })
+    }
+    placeRow(firstRow, rows === 1 ? 220 : 196)
+    if (secondRow.length > 0) placeRow(secondRow, 336)
+    return map
+  }, [workers, count, rows, swarm, replaySeq, visibleMsgs])
+
+  const activeEdgeKeys = useMemo(() => {
+    if (!latestMsg) return new Set()
+    const keys = new Set()
+    const src = coords[latestMsg.author] ? latestMsg.author : 'coordinator'
+    for (const t of (latestMsg.mentions || [])) {
+      if (t === 'all') {
+        for (const w of workerNames) if (w !== src) keys.add(`${src}->${w}`)
+      } else if (coords[t] && t !== src) {
+        keys.add(`${src}->${t}`)
+      }
+    }
+    if (keys.size === 0 && src !== 'coordinator') keys.add(`${src}->coordinator`)
+    return keys
+  }, [latestMsg, coords, workerNames])
+
+  return h('div', { className: 'hs-graph-wrap', style: { height: `${H}px` } },
+    h('svg', { className: 'hs-graph-svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMid meet' },
+      h('defs', null,
+        h('marker', {
+          id: 'hs-arrow',
+          viewBox: '0 0 10 10',
+          refX: 8,
+          refY: 5,
+          markerWidth: 6,
+          markerHeight: 6,
+          orient: 'auto-start-reverse',
+        },
+          h('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'var(--ui-accent, currentColor)', opacity: 0.85 })
+        )
+      ),
+
+      // Curved handoff paths + animated pixel data packets
+      ...edges.map((edge, idx) => {
+        const a = coords[edge.src]
+        const b = coords[edge.dst]
+        if (!a || !b) return null
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const dist = Math.hypot(dx, dy) || 1
+        const r = 34
+        const sx = a.x + (dx / dist) * r
+        const sy = a.y + (dy / dist) * r
+        const ex = b.x - (dx / dist) * (r + 4)
+        const ey = b.y - (dy / dist) * (r + 4)
+        const curve = (idx % 2 === 0 ? 1 : -1) * Math.min(34, dist * 0.14)
+        const mx = (sx + ex) / 2 - (dy / dist) * curve
+        const my = (sy + ey) / 2 + (dx / dist) * curve
+        const pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`
+        const key = `${edge.src}->${edge.dst}`
+        const isActive = activeEdgeKeys.has(key)
+        const strokeCol = edge.isDone
+          ? 'var(--ui-success, hsl(142 70% 48%))'
+          : isActive
+            ? 'var(--ui-accent, hsl(217 85% 60%))'
+            : 'color-mix(in srgb, var(--ui-text, currentColor) 28%, transparent)'
+
+        return h('g', {
+          key,
+          style: { cursor: 'pointer' },
+          onClick: () => onJumpSeq && onJumpSeq(edge.lastSeq),
+        },
+          h('path', {
+            d: pathD,
+            fill: 'none',
+            stroke: strokeCol,
+            strokeWidth: isActive ? 2.4 : 1.5,
+            className: isActive ? 'hs-edge-active' : undefined,
+            markerEnd: 'url(#hs-arrow)',
+          }),
+          isActive && h('rect', {
+            x: -3.5,
+            y: -3.5,
+            width: 7,
+            height: 7,
+            rx: 1,
+            fill: edge.isDone ? 'var(--ui-success, hsl(142 80% 55%))' : 'var(--ui-accent, hsl(217 90% 65%))',
+          },
+            h('animateMotion', {
+              dur: '1.35s',
+              repeatCount: 'indefinite',
+              path: pathD,
+            })
+          ),
+          h('g', { transform: `translate(${mx.toFixed(1)}, ${my.toFixed(1)})` },
+            h('rect', {
+              x: -17,
+              y: -9,
+              width: 34,
+              height: 18,
+              rx: 9,
+              fill: 'var(--ui-bg, Canvas)',
+              stroke: strokeCol,
+              strokeWidth: 1,
+            }),
+            h('text', {
+              x: 0,
+              y: 3.5,
+              textAnchor: 'middle',
+              fontSize: 9.5,
+              fontFamily: 'var(--dt-font-mono, monospace)',
+              fill: 'var(--ui-text, currentColor)',
+            }, `#${edge.lastSeq}${edge.count > 1 ? `·${edge.count}` : ''}`)
+          )
+        )
+      }),
+
+      // Spatial Bot Nodes (foreignObject hosts our crisp animated NousGirlSprite!)
+      ...Object.entries(coords).map(([key, node]) => {
+        const hue = hueForRole(node.role, roles)
+        const isSender = latestMsg && latestMsg.author === key
+        return h('foreignObject', {
+          key,
+          x: node.x - 68,
+          y: node.y - 40,
+          width: 136,
+          height: 92,
+        },
+          h('div', {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '2px',
+              cursor: key === 'coordinator' ? 'default' : 'pointer',
+              padding: '4px 6px',
+              borderRadius: '9px',
+              border: isSender
+                ? `1.5px solid hsl(${hue} 85% 58%)`
+                : '1px solid var(--ui-border, color-mix(in srgb, currentColor 14%, transparent))',
+              background: 'color-mix(in srgb, var(--ui-bg, Canvas) 90%, var(--ui-surface, transparent))',
+              textAlign: 'center',
+            },
+            onClick: () => key !== 'coordinator' && onSelectBot && onSelectBot(key),
+          },
+            h(NousGirlSprite, {
+              size: 40,
+              role: node.role,
+              status: node.status,
+              roles,
+              seed: `graph-${key}`,
+              targetType: node.targetType,
+            }),
+            h('div', { style: { fontWeight: 600, fontSize: '11px', lineHeight: 1.15, maxWidth: '124px' }, className: 'hs-truncate' }, node.label),
+            h('div', { style: { fontSize: '9.5px', lineHeight: 1.1, maxWidth: '124px' }, className: 'hs-mono hs-muted hs-truncate' }, node.sub)
+          )
+        )
+      })
+    )
+  )
+}
+
+function PixelSwarmStage({ swarm, roles, settings, onSelectBot, onJumpSeq }) {
   const workers = swarm.workers || []
   const messages = swarm.messages || []
+  const [stageMode, setStageMode] = useState('deck') // 'deck' | 'graph' | 'replay'
+  const [replayIdx, setReplayIdx] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [speedMs, setSpeedMs] = useState(1100)
+
   const coordLiveMap = useValue($coordLive)
   const busyBySession = useValue((host && host.state && host.state.busyBySession) || $emptyObj) || {}
   const live = (coordLiveMap && coordLiveMap[swarm.id]) || null
@@ -1488,13 +2116,41 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
     (coordSessionId && busyBySession[coordSessionId])
   )
 
+  useEffect(() => {
+    if (stageMode !== 'replay') {
+      setPlaying(false)
+      return
+    }
+    if (messages.length > 0 && replayIdx >= messages.length) {
+      setReplayIdx(messages.length - 1)
+    }
+  }, [stageMode, messages.length, replayIdx])
+
+  useEffect(() => {
+    if (!playing || stageMode !== 'replay' || messages.length === 0) return
+    const timer = setInterval(() => {
+      setReplayIdx(prev => {
+        if (prev + 1 >= messages.length) {
+          setPlaying(false)
+          return prev
+        }
+        return prev + 1
+      })
+    }, speedMs)
+    return () => clearInterval(timer)
+  }, [playing, stageMode, speedMs, messages.length])
+
+  const replayMsg = stageMode === 'replay' && messages.length > 0 ? messages[Math.min(replayIdx, messages.length - 1)] : null
+  const replaySeq = replayMsg ? replayMsg.seq : null
+
   const latestByBot = useMemo(() => {
     const map = {}
     for (const m of messages) {
+      if (replaySeq != null && m.seq > replaySeq) break
       map[m.author] = m
     }
     return map
-  }, [messages])
+  }, [messages, replaySeq])
 
   const coordStatus =
     swarm.status === 'done'
@@ -1513,7 +2169,7 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
     h('div', { className: 'hs-between hs-wrap' },
       h('div', { className: 'hs-row' },
         h(NousGirlSprite, {
-          size: 40,
+          size: 44,
           role: 'coordinator',
           status: coordStatus,
           roles,
@@ -1534,12 +2190,25 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
             (live && live.statusText)
               ? live.statusText
               : workers.length
-                ? `${workers.length} specialist sprite(s) assigned — click any bot to inspect, steer, or switch her model`
+                ? `${workers.length} specialist sprite(s) on deck — switch between Deck, Handoff Graph, or Event Replay`
                 : 'No coordinator session running yet — click Launch Coordinator to spin up workers.'
           )
         )
       ),
       h('div', { className: 'hs-row hs-wrap', style: { gap: '6px' } },
+        h('div', { className: 'hs-seg' },
+          h('button', { type: 'button', 'data-active': stageMode === 'deck' ? '1' : '0', onClick: () => setStageMode('deck') },
+            iconEl('layout', 11), 'Deck'
+          ),
+          h('button', { type: 'button', 'data-active': stageMode === 'graph' ? '1' : '0', onClick: () => setStageMode('graph') },
+            iconEl('type-hierarchy', 11), 'Handoff Graph'
+          ),
+          h('button', {
+            type: 'button',
+            'data-active': stageMode === 'replay' ? '1' : '0',
+            onClick: () => { setStageMode('replay'); setReplayIdx(0); setPlaying(false) },
+          }, iconEl('history', 11), 'Replay')
+        ),
         coordSessionId && h('button', {
           type: 'button',
           className: 'hs-btn',
@@ -1549,12 +2218,84 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
           type: 'button',
           className: 'hs-btn hs-btn-primary',
           onClick: () => launchKickoffInChat(swarm, settings),
-        }, iconEl('rocket', 12), 'Launch Coordinator'),
-        h('span', { className: 'hs-pill hs-mono' }, `Board #${swarm.head_seq || 0}`)
+        }, iconEl('rocket', 12), 'Launch Coordinator')
       )
     ),
 
-    workers.length > 0 && h('div', { className: 'hs-stage-grid' },
+    // Replay Scrubber Bar
+    stageMode === 'replay' && h('div', { className: 'hs-col', style: { gap: '8px' } },
+      messages.length === 0
+        ? h('div', { className: 'hs-card hs-muted' }, 'No board events recorded yet to replay.')
+        : [
+            h('div', { key: 'bar', className: 'hs-replay-bar' },
+              h('button', {
+                type: 'button',
+                className: 'hs-btn hs-btn-primary',
+                onClick: () => {
+                  if (!playing && replayIdx >= messages.length - 1) setReplayIdx(0)
+                  setPlaying(!playing)
+                },
+              }, iconEl(playing ? 'debug-pause' : 'play', 12), playing ? 'Pause' : 'Play'),
+              h('button', {
+                type: 'button',
+                className: 'hs-btn',
+                disabled: replayIdx <= 0,
+                onClick: () => { setPlaying(false); setReplayIdx(i => Math.max(0, i - 1)) },
+              }, iconEl('chevron-left', 12)),
+              h('input', {
+                type: 'range',
+                min: 0,
+                max: Math.max(0, messages.length - 1),
+                value: Math.min(replayIdx, Math.max(0, messages.length - 1)),
+                onChange: e => { setPlaying(false); setReplayIdx(Number(e.target.value)) },
+                style: { flex: '1 1 160px' },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'hs-btn',
+                disabled: replayIdx >= messages.length - 1,
+                onClick: () => { setPlaying(false); setReplayIdx(i => Math.min(messages.length - 1, i + 1)) },
+              }, iconEl('chevron-right', 12)),
+              h('span', { className: 'hs-mono hs-muted', style: { fontSize: '11.5px' } },
+                `#${replayMsg?.seq || 0} (${replayIdx + 1}/${messages.length})`
+              ),
+              h('select', {
+                className: 'hs-select',
+                style: { width: '74px', minHeight: '26px', padding: '2px 6px' },
+                value: speedMs,
+                onChange: e => setSpeedMs(Number(e.target.value)),
+              },
+                h('option', { value: 1400 }, '1×'),
+                h('option', { value: 750 }, '2×'),
+                h('option', { value: 380 }, '4×')
+              )
+            ),
+            replayMsg && h('div', { key: 'ev', className: `hs-msg ${replayMsg.is_done ? 'hs-msg-done' : ''}` },
+              h('div', { className: 'hs-between', style: { fontSize: '11px', marginBottom: '3px' } },
+                h('div', { className: 'hs-row' },
+                  h('span', { className: 'hs-mono hs-muted' }, `#${replayMsg.seq}`),
+                  h('strong', null, `@${replayMsg.author}`),
+                  h('span', { className: 'hs-pill hs-mono' }, `#${replayMsg.channel}`),
+                  replayMsg.is_done && h('span', { className: 'hs-pill hs-pill-done' }, 'done')
+                ),
+                h('span', { className: 'hs-muted' }, fmtAgo(replayMsg.created_at))
+              ),
+              h('div', { style: { whiteSpace: 'pre-wrap' } }, ...renderMessageBody(replayMsg.body, onJumpSeq))
+            ),
+          ]
+    ),
+
+    // Spatial Handoff Graph (shown in both 'graph' and 'replay' modes!)
+    (stageMode === 'graph' || stageMode === 'replay') && h(HandoffGraphView, {
+      swarm,
+      roles,
+      replaySeq,
+      onSelectBot,
+      onJumpSeq,
+    }),
+
+    // Classic Workstation Deck
+    stageMode === 'deck' && workers.length > 0 && h('div', { className: 'hs-stage-grid' },
       ...workers.map(w => {
         const last = latestByBot[w.name]
         const bubbleText = w.error
@@ -1578,11 +2319,11 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
               w.status
             )
           ),
-          h(NousGirlSprite, { size: 54, role: w.role_id, status: w.status, roles, seed: w.id }),
+          h(NousGirlSprite, { size: 58, role: w.role_id, status: w.status, roles, seed: w.id, targetType: w.target_type || 'model' }),
           h('div', { style: { fontWeight: 600, fontSize: '12.5px' } }, `@${w.name}`),
           h('div', { className: 'hs-bubble' }, bubbleText),
           h('div', { className: 'hs-mono hs-muted hs-truncate', style: { width: '100%', fontSize: '10.5px' } },
-            formatModelBadge(w.provider, w.model)
+            formatTargetBadge(w)
           )
         )
       })
@@ -1590,9 +2331,185 @@ function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
   )
 }
 
+// ── Screenshot Progress Reel (#6) ────────────────────────────────────────────
+
+function ProgressReelPanel({ swarm, roles, onJumpSeq, compact = false }) {
+  const [frames, setFrames] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [idx, setIdx] = useState(0)
+  const [compare, setCompare] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [addPath, setAddPath] = useState('')
+  const [addCap, setAddCap] = useState('')
+  const [adding, setAdding] = useState(false)
+
+  const reelCount = (swarm.reel && swarm.reel.length) || 0
+
+  const loadFrames = async () => {
+    if (!CTX || !swarm?.id) return
+    setLoading(true)
+    try {
+      const res = await CTX.rest(`/swarms/${encodeURIComponent(swarm.id)}/reel`)
+      if (res && Array.isArray(res.frames)) {
+        setFrames(res.frames)
+        setIdx(cur => (cur >= res.frames.length ? Math.max(0, res.frames.length - 1) : cur))
+      }
+    } catch (_) {} finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadFrames()
+  }, [swarm.id, reelCount])
+
+  useEffect(() => {
+    if (!playing || frames.length < 2) return
+    const timer = setInterval(() => {
+      setIdx(prev => (prev + 1) % frames.length)
+    }, 1400)
+    return () => clearInterval(timer)
+  }, [playing, frames.length])
+
+  const submitFrame = async e => {
+    e.preventDefault()
+    if (!CTX || !addPath.trim()) return
+    setAdding(true)
+    try {
+      await CTX.rest(`/swarms/${encodeURIComponent(swarm.id)}/reel`, {
+        method: 'POST',
+        body: { path: addPath.trim(), caption: addCap.trim(), author: 'user' },
+      })
+      setAddPath('')
+      setAddCap('')
+      await loadFrames()
+      await fetchState(swarm.id)
+      host.notify({ kind: 'success', message: 'Added screenshot to Progress Reel.' })
+    } catch (err) {
+      host.notifyError?.(err, 'Could not add screenshot')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const activeFrame = frames[Math.min(idx, Math.max(0, frames.length - 1))] || null
+  const baselineFrame = frames[0] || null
+
+  return h('div', { className: 'hs-col', style: { gap: '10px' } },
+    h('div', { className: 'hs-between hs-wrap' },
+      h('div', { className: 'hs-row' },
+        iconEl('device-camera', 14),
+        h('strong', null, `Progress Reel (${frames.length})`),
+        loading && h('span', { className: 'hs-muted', style: { fontSize: '11px' } }, 'loading…')
+      ),
+      h('div', { className: 'hs-row hs-wrap', style: { gap: '6px' } },
+        frames.length >= 2 && h('button', {
+          type: 'button',
+          className: compare ? 'hs-btn hs-btn-primary' : 'hs-btn',
+          onClick: () => setCompare(!compare),
+        }, iconEl('split-horizontal', 12), compare ? 'Single View' : 'Before / After'),
+        frames.length >= 2 && h('button', {
+          type: 'button',
+          className: playing ? 'hs-btn hs-btn-primary' : 'hs-btn',
+          onClick: () => setPlaying(!playing),
+        }, iconEl(playing ? 'debug-pause' : 'play', 12), playing ? 'Pause' : 'Play Reel'),
+        h('button', { type: 'button', className: 'hs-btn', onClick: loadFrames }, iconEl('refresh', 12))
+      )
+    ),
+
+    frames.length === 0
+      ? h('div', { className: 'hs-card hs-col', style: { gap: '6px' } },
+          h('div', { className: 'hs-muted' },
+            'No visual frames yet. Any worker post containing ',
+            h('code', { className: 'hs-mono' }, 'Screenshot: /abs/path.png | caption'),
+            ' or calling ',
+            h('code', { className: 'hs-mono' }, 'swarm_add_screenshot'),
+            ' appears here automatically.'
+          )
+        )
+      : h('div', { className: 'hs-col', style: { gap: '8px' } },
+          h('div', { className: 'hs-reel-stage' },
+            compare && baselineFrame && activeFrame
+              ? h('div', { className: 'hs-reel-compare' },
+                  h('div', { className: 'hs-col', style: { gap: '4px' } },
+                    h('div', { className: 'hs-label' }, `BASELINE (Frame 1) — ${baselineFrame.caption || baselineFrame.path}`),
+                    baselineFrame.data_url
+                      ? h('img', { className: 'hs-reel-img', src: baselineFrame.data_url, alt: baselineFrame.caption || 'Baseline' })
+                      : h('div', { className: 'hs-card hs-muted' }, baselineFrame.error || 'Image unavailable')
+                  ),
+                  h('div', { className: 'hs-col', style: { gap: '4px' } },
+                    h('div', { className: 'hs-label' }, `FRAME ${idx + 1} — ${activeFrame.caption || activeFrame.path}`),
+                    activeFrame.data_url
+                      ? h('img', { className: 'hs-reel-img', src: activeFrame.data_url, alt: activeFrame.caption || 'Current' })
+                      : h('div', { className: 'hs-card hs-muted' }, activeFrame.error || 'Image unavailable')
+                  )
+                )
+              : activeFrame && h('div', { className: 'hs-col', style: { gap: 0 } },
+                  activeFrame.data_url
+                    ? h('img', { className: 'hs-reel-img', src: activeFrame.data_url, alt: activeFrame.caption || 'Frame' })
+                    : h('div', { className: 'hs-card hs-muted', style: { margin: '10px' } }, activeFrame.error || 'Image unavailable'),
+                  h('div', { className: 'hs-between hs-wrap', style: { padding: '8px 12px', borderTop: '1px solid var(--ui-border, color-mix(in srgb, currentColor 12%, transparent))' } },
+                    h('div', { className: 'hs-row' },
+                      h(NousGirlSprite, { size: 22, role: 'builder', status: 'done', roles, seed: activeFrame.id, animate: false }),
+                      h('strong', null, activeFrame.caption || activeFrame.path.split('/').pop()),
+                      h('span', { className: 'hs-muted', style: { fontSize: '11.5px' } }, `by @${activeFrame.author}`)
+                    ),
+                    h('div', { className: 'hs-row', style: { gap: '6px' } },
+                      activeFrame.seq > 0 && h('button', {
+                        type: 'button',
+                        className: 'hs-seq-link',
+                        onClick: () => onJumpSeq && onJumpSeq(activeFrame.seq),
+                      }, `#${activeFrame.seq}`),
+                      h('span', { className: 'hs-mono hs-muted', style: { fontSize: '11px' } }, `Frame ${idx + 1}/${frames.length}`)
+                    )
+                  )
+                )
+          ),
+          h('div', { className: 'hs-reel-strip' },
+            ...frames.map((f, i) =>
+              h('button', {
+                key: f.id,
+                type: 'button',
+                className: 'hs-reel-thumb',
+                'data-active': i === idx ? '1' : '0',
+                onClick: () => { setPlaying(false); setIdx(i) },
+              },
+                f.data_url
+                  ? h('img', { src: f.data_url, alt: f.caption || `Frame ${i + 1}`, style: { width: '100%', height: '64px', objectFit: 'cover', display: 'block' } })
+                  : h('div', { style: { height: '64px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }, className: 'hs-muted' }, 'No preview'),
+                h('div', { style: { padding: '4px 6px', fontSize: '10.5px' }, className: 'hs-truncate' },
+                  `${i + 1}. ${f.caption || f.path.split('/').pop()}`
+                )
+              )
+            )
+          )
+        ),
+
+    !compact && h('form', { className: 'hs-card hs-row hs-wrap', onSubmit: submitFrame },
+      h('input', {
+        className: 'hs-input',
+        style: { flex: '1.5 1 220px' },
+        placeholder: 'Absolute screenshot path (.png/.jpg/.webp)…',
+        value: addPath,
+        onChange: e => setAddPath(e.target.value),
+      }),
+      h('input', {
+        className: 'hs-input',
+        style: { flex: '1 1 180px' },
+        placeholder: 'Short caption (what changed)',
+        value: addCap,
+        onChange: e => setAddCap(e.target.value),
+      }),
+      h('button', { type: 'submit', className: 'hs-btn hs-btn-primary', disabled: adding || !addPath.trim() },
+        iconEl('add', 12), 'Add Frame'
+      )
+    )
+  )
+}
+
 // ── Tab 1: Overview ──────────────────────────────────────────────────────────
 
-function OverviewTab({ swarm, settings, onSelectBot }) {
+function OverviewTab({ swarm, settings, onSelectBot, onJumpSeq }) {
   const roles = (settings && settings.roles) || []
   const wc = swarm.worker_counts || {}
   const liveTotal = Math.max(0, (wc.total || 0) - (wc.killed || 0))
@@ -1603,12 +2520,12 @@ function OverviewTab({ swarm, settings, onSelectBot }) {
     return map
   }, [swarm.workers])
 
-  // Active model mix summary
+  // Active model / profile / external target mix summary
   const modelMix = useMemo(() => {
     const counts = new Map()
     for (const w of swarm.workers || []) {
       if (w.status === 'killed') continue
-      const key = formatModelBadge(w.provider, w.model)
+      const key = formatTargetBadge(w)
       counts.set(key, (counts.get(key) || 0) + 1)
     }
     return Array.from(counts.entries())
@@ -1646,8 +2563,13 @@ function OverviewTab({ swarm, settings, onSelectBot }) {
       )
     ),
 
-    // Live Pixel Nous Girl Swarm Stage!
-    h(PixelSwarmStage, { swarm, roles, settings, onSelectBot }),
+    // Live Pixel Nous Girl Swarm Stage (Deck / Handoff Graph / Event Replay)
+    h(PixelSwarmStage, { swarm, roles, settings, onSelectBot, onJumpSeq }),
+
+    // Compact Progress Reel preview when UI screenshots exist
+    (swarm.reel && swarm.reel.length > 0) && h('div', { className: 'hs-card' },
+      h(ProgressReelPanel, { swarm, roles, onJumpSeq, compact: true })
+    ),
 
     // Attention / Blockers
     (swarm.attention && swarm.attention.length > 0) && h('div', { className: 'hs-col', style: { gap: '8px' } },
@@ -1890,7 +2812,7 @@ function BotsTab({ swarm, settings, catalog, onJumpSeq }) {
           style: { gap: '10px', alignItems: 'center' },
           onClick: () => $selectedBotName.set(w.name),
         },
-          h(NousGirlSprite, { size: 38, role: w.role_id, status: w.status, roles, seed: w.id }),
+          h(NousGirlSprite, { size: 42, role: w.role_id, status: w.status, roles, seed: w.id, targetType: w.target_type || 'model' }),
           h('div', { className: 'hs-col', style: { flex: '1 1 0%', minWidth: 0, gap: '3px' } },
             h('div', { className: 'hs-between' },
               h('strong', { className: 'hs-truncate' }, `@${w.name}`),
@@ -1899,7 +2821,7 @@ function BotsTab({ swarm, settings, catalog, onJumpSeq }) {
             h('div', { className: 'hs-sub hs-truncate', style: { fontSize: '11.5px' } }, w.piece || w.brief),
             h('div', { className: 'hs-between', style: { fontSize: '10.5px' } },
               h('span', { className: 'hs-pill hs-pill-role', style: { '--hs-hue': hueForRole(w.role_id, roles), padding: '0 6px' } }, w.role_id),
-              h('span', { className: 'hs-mono hs-muted hs-truncate' }, formatModelBadge(w.provider, w.model))
+              h('span', { className: 'hs-mono hs-muted hs-truncate' }, formatTargetBadge(w))
             )
           )
         )
@@ -2312,7 +3234,13 @@ function SwarmAppPage() {
         className: 'hs-tab',
         'data-active': activeTab === 'board' ? '1' : '0',
         onClick: () => $activeTab.set('board'),
-      }, iconEl('comment-discussion', 13), `Board (${(swarm.messages || []).length})`)
+      }, iconEl('comment-discussion', 13), `Board (${(swarm.messages || []).length})`),
+      h('button', {
+        type: 'button',
+        className: 'hs-tab',
+        'data-active': activeTab === 'reel' ? '1' : '0',
+        onClick: () => $activeTab.set('reel'),
+      }, iconEl('device-camera', 13), `Reel (${(swarm.reel || []).length})`)
     ),
 
     // Main body
@@ -2355,10 +3283,12 @@ function SwarmAppPage() {
             )
           )
         : activeTab === 'overview'
-          ? h(OverviewTab, { swarm, settings, onSelectBot })
+          ? h(OverviewTab, { swarm, settings, onSelectBot, onJumpSeq })
           : activeTab === 'bots'
             ? h(BotsTab, { swarm, settings, catalog, onJumpSeq })
-            : h(BoardTab, { swarm, settings })
+            : activeTab === 'reel'
+              ? h(ProgressReelPanel, { swarm, roles, onJumpSeq })
+              : h(BoardTab, { swarm, settings })
     )
   )
 }
@@ -2436,7 +3366,7 @@ function SwarmSidePane() {
                     host.navigate(ROUTE_PATH)
                   },
                 },
-                  h(NousGirlSprite, { size: 32, role: w.role_id, status: w.status, roles, seed: `pane-${w.id}` }),
+                  h(NousGirlSprite, { size: 36, role: w.role_id, status: w.status, roles, seed: `pane-${w.id}`, targetType: w.target_type || 'model' }),
                   h('div', { className: 'hs-col', style: { flex: '1 1 0%', minWidth: 0, gap: '2px' } },
                     h('div', { className: 'hs-between' },
                       h('strong', { style: { fontSize: '12px' } }, `@${w.name}`),
@@ -2444,7 +3374,7 @@ function SwarmSidePane() {
                     ),
                     h('div', { className: 'hs-sub hs-truncate', style: { fontSize: '11px' } }, w.piece || w.brief),
                     h('div', { className: 'hs-mono hs-muted hs-truncate', style: { fontSize: '10px' } },
-                      `${w.role_id} · ${formatModelBadge(w.provider, w.model)}`
+                      `${w.role_id} · ${formatTargetBadge(w)}`
                     )
                   )
                 )

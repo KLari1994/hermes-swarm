@@ -59,6 +59,7 @@ async def state(swarm_id: str | None = Query(None)) -> dict[str, Any]:
             "active": active,
             "settings": eng.get_settings(),
             "models": eng.get_models(),
+            "targets": eng.get_targets(),
         }
 
     return await asyncio.to_thread(_load)
@@ -179,6 +180,10 @@ async def add_worker(swarm_id: str, request: Request) -> dict[str, Any]:
             reasoning_effort=str(body.get("reasoning_effort") or ""),
             channel=str(body.get("channel") or "main"),
             launch=bool(body.get("launch", True)),
+            target_type=str(body.get("target_type") or ""),
+            target_profile=str(body.get("target_profile") or ""),
+            external_adapter=str(body.get("external_adapter") or ""),
+            external_command=str(body.get("external_command") or ""),
         )
         return {"ok": True, **res}
     except ValueError as exc:
@@ -282,3 +287,34 @@ async def sync_models(request: Request) -> dict[str, Any]:
     eng = get_engine()
     saved = await asyncio.to_thread(eng.sync_models, body)
     return {"ok": True, "synced": saved}
+
+
+@router.get("/targets")
+async def get_targets() -> dict[str, Any]:
+    eng = get_engine()
+    return await asyncio.to_thread(eng.get_targets)
+
+
+@router.get("/swarms/{swarm_id}/reel")
+async def get_reel(swarm_id: str) -> dict[str, Any]:
+    eng = get_engine()
+    frames = await asyncio.to_thread(eng.get_reel_frames, swarm_id, include_data_urls=True)
+    return {"ok": True, "swarm_id": swarm_id, "frames": frames}
+
+
+@router.post("/swarms/{swarm_id}/reel")
+async def add_reel(swarm_id: str, request: Request) -> dict[str, Any]:
+    body = await _json_body(request)
+    eng = get_engine()
+    try:
+        frame = await asyncio.to_thread(
+            eng.add_reel_frame,
+            swarm_id,
+            path=str(body.get("path") or ""),
+            caption=str(body.get("caption") or ""),
+            author=str(body.get("author") or "user"),
+            seq=int(body.get("seq", 0) or 0),
+        )
+        return {"ok": True, "frame": frame}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

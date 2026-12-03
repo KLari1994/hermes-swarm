@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS workers (
     api_calls INTEGER NOT NULL DEFAULT 0,
     duration_seconds REAL NOT NULL DEFAULT 0.0,
     last_read_seq INTEGER NOT NULL DEFAULT 0,
+    target_type TEXT NOT NULL DEFAULT 'model',
+    target_label TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     UNIQUE (swarm_id, name),
@@ -85,8 +87,20 @@ CREATE TABLE IF NOT EXISTS board_messages (
     FOREIGN KEY (swarm_id) REFERENCES swarms(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS reel_frames (
+    id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0,
+    author TEXT NOT NULL DEFAULT 'coordinator',
+    path TEXT NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    FOREIGN KEY (swarm_id) REFERENCES swarms(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_board_swarm_seq ON board_messages (swarm_id, seq);
 CREATE INDEX IF NOT EXISTS idx_workers_swarm ON workers (swarm_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_reel_swarm ON reel_frames (swarm_id, created_at);
 """
 
 
@@ -164,6 +178,12 @@ class SwarmStore:
             with self._lock:
                 if key not in self._initialized_paths:
                     conn.executescript(_SCHEMA_SQL)
+                    # Non-destructive migration for existing v0.1.x swarm.db files
+                    cols = {r["name"] for r in conn.execute("PRAGMA table_info(workers)").fetchall()}
+                    if "target_type" not in cols:
+                        conn.execute("ALTER TABLE workers ADD COLUMN target_type TEXT NOT NULL DEFAULT 'model'")
+                    if "target_label" not in cols:
+                        conn.execute("ALTER TABLE workers ADD COLUMN target_label TEXT NOT NULL DEFAULT ''")
                     conn.commit()
                     self._initialized_paths.add(key)
         return conn

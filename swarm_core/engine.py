@@ -6,21 +6,37 @@ and real model-agnostic worker execution via Hermes's public ``PluginContext.sub
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import re
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from .models import get_available_models
-from .roles import SWARM_TEMPLATES, TOOLSET_PRESETS, find_role, find_template, normalize_role_id, resolve_toolsets_for_role
+from .roles import (
+    EXTERNAL_ADAPTERS,
+    SWARM_TEMPLATES,
+    TOOLSET_PRESETS,
+    VALID_ACCESSORIES,
+    find_role,
+    find_template,
+    normalize_role_id,
+    resolve_toolsets_for_role,
+)
 from .storage import PLUGIN_ID, SwarmStore
+from .targets import build_external_argv, build_profile_argv, get_available_targets, spawn_cli_process
 
 _WORKER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 _RESERVED_NAMES = frozenset({"all", "coordinator", "user", "system"})
 _MENTION_RE = re.compile(r"@(#?[a-z0-9][a-z0-9_-]{0,31})", re.IGNORECASE)
 _DONE_RE = re.compile(r"(?:^|\s)\[done\](?:\s|$)", re.IGNORECASE)
+_SCREENSHOT_RE = re.compile(r"^\s*Screenshot:\s*(.+?)\s*(?:\|\s*(.+?))?\s*$", re.IGNORECASE | re.MULTILINE)
+_ALLOWED_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_MAX_IMAGE_BYTES = 6 * 1024 * 1024
 
 VALID_WORKER_STATUSES = frozenset({"waiting", "working", "done", "failed", "stopped", "killed"})
 
@@ -99,6 +115,7 @@ class SwarmEngine:
         self._plugin_ctx: Any = None
         self._board_cond = threading.Condition()
         self._live_handles: dict[str, dict[str, Any]] = {}  # worker_id -> {"handle", "lifecycle", "started_at"}
+        self._live_procs: dict[str, dict[str, Any]] = {}  # worker_id -> {"proc", "started_at", "cancelled"}
 
     def bind_context(self, ctx: Any) -> None:
         with self._ctx_lock:
@@ -126,6 +143,8 @@ class SwarmEngine:
             **settings,
             "toolset_presets": TOOLSET_PRESETS,
             "templates": SWARM_TEMPLATES,
+            "accessories": VALID_ACCESSORIES,
+            "external_adapters": EXTERNAL_ADAPTERS,
         }
 
     def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +154,12 @@ class SwarmEngine:
             **saved,
             "toolset_presets": TOOLSET_PRESETS,
             "templates": SWARM_TEMPLATES,
+            "accessories": VALID_ACCESSORIES,
+            "external_adapters": EXTERNAL_ADAPTERS,
         }
+
+    def get_targets(self) -> dict[str, Any]:
+        return get_available_targets()
 
     def export_swarm_markdown(self, swarm_id: str) -> str:
         snap = self.get_swarm_snapshot(swarm_id, include_messages=True, msg_limit=500)
@@ -541,6 +565,10 @@ class SwarmEngine:
         reasoning_effort: str = "",
         channel: str = "main",
         launch: bool = True,
+        target_type: str = "",
+        target_profile: str = "",
+        external_adapter: str = "",
+        external_command: str = "",
     ) -> dict[str, Any]:
         clean_name = validate_worker_name(name)
         clean_brief = (brief or "").strip()
@@ -555,10 +583,25 @@ class SwarmEngine:
 
         clean_channel = (channel or defaults.get("default_channel") or "main").strip().lstrip("#").lower() or "main"
 
+        resolved_target_type = (target_type or role_spec.get("target_type") or "model").strip().lower()
+        if resolved_target_type not in {"model", "profile", "external"}:
+            resolved_target_type = "model"
+        resolved_profile = (target_profile or role_spec.get("target_profile") or "").strip()
+        resolved_ext_adapter = (external_adapter or role_spec.get("external_adapter") or "").strip().lower()
+        resolved_ext_cmd = (external_command or role_spec.get("external_command") or "").strip()
+
         resolved_provider = (provider or role_spec.get("provider") or "").strip()
         resolved_model = (model or role_spec.get("model") or "").strip()
         resolved_effort = (reasoning_effort or role_spec.get("reasoning_effort") or "").strip()
         toolsets = resolve_toolsets_for_role(role_spec)
+
+        if resolved_target_type == "profile" and resolved_profile:
+            target_label = f"profile:{resolved_profile}"
+        elif resolved_target_type == "external":
+            target_label = f"ext:{resolved_ext_adapter or 'custom'}"
+        else:
+            resolved_target_type = "model"
+            target_label = f"{resolved_provider}/{resolved_model}".strip("/")
 
         clean_piece = (piece or clean_brief.splitlines()[0][:88]).strip()
         worker_id = _new_id("w")
@@ -566,9 +609,10 @@ class SwarmEngine:
 
         conn = self.store.connect()
         try:
-            swarm_row = conn.execute("SELECT id, plan_json FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
+            swarm_row = conn.execute("SELECT id, plan_json, cwd FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
             if not swarm_row:
                 raise ValueError(f"Unknown swarm: {swarm_id}")
+            swarm_cwd = swarm_row["cwd"] or ""
             exists = conn.execute(
                 "SELECT id FROM workers WHERE swarm_id = ? AND name = ?", (swarm_id, clean_name)
             ).fetchone()
@@ -593,8 +637,8 @@ class SwarmEngine:
                 INSERT INTO workers (
                     id, swarm_id, name, role_id, piece, brief,
                     provider, model, reasoning_effort, toolsets_json,
-                    status, channel, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)
+                    status, channel, target_type, target_label, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?)
                 """,
                 (
                     worker_id,
@@ -608,11 +652,12 @@ class SwarmEngine:
                     resolved_effort,
                     json.dumps(list(toolsets) if toolsets else []),
                     clean_channel,
+                    resolved_target_type,
+                    target_label,
                     now,
                     now,
                 ),
             )
-            # Keep plan.tasks in sync so the Overview immediately names this worker's piece.
             plan = _parse_json(swarm_row["plan_json"], {})
             tasks_map = dict(plan.get("tasks") or {})
             tasks_map[clean_name] = clean_piece
@@ -623,7 +668,6 @@ class SwarmEngine:
         finally:
             conn.close()
 
-        # Post public brief to the board (Antigravity-style: brief is visible to everyone on the board)
         brief_msg = self.post_board_message(
             swarm_id,
             author="coordinator",
@@ -634,19 +678,52 @@ class SwarmEngine:
 
         launch_info: dict[str, Any] = {"launched": False, "reason": "launch=False"}
         if launch:
-            launch_info = self._launch_worker_subagent(
-                swarm_id=swarm_id,
-                worker_id=worker_id,
-                name=clean_name,
-                role_spec=role_spec,
-                piece=clean_piece,
-                brief=clean_brief,
-                provider=resolved_provider,
-                model=resolved_model,
-                channel=clean_channel,
-                toolsets=toolsets,
-                brief_seq=brief_msg["seq"],
-            )
+            if resolved_target_type == "profile":
+                launch_info = self._launch_cli_worker(
+                    swarm_id=swarm_id,
+                    worker_id=worker_id,
+                    name=clean_name,
+                    role_spec=role_spec,
+                    piece=clean_piece,
+                    brief=clean_brief,
+                    channel=clean_channel,
+                    brief_seq=brief_msg["seq"],
+                    cwd=swarm_cwd,
+                    target_type="profile",
+                    target_profile=resolved_profile,
+                    provider=resolved_provider,
+                    model=resolved_model,
+                    reasoning_effort=resolved_effort,
+                )
+            elif resolved_target_type == "external":
+                launch_info = self._launch_cli_worker(
+                    swarm_id=swarm_id,
+                    worker_id=worker_id,
+                    name=clean_name,
+                    role_spec=role_spec,
+                    piece=clean_piece,
+                    brief=clean_brief,
+                    channel=clean_channel,
+                    brief_seq=brief_msg["seq"],
+                    cwd=swarm_cwd,
+                    target_type="external",
+                    external_adapter=resolved_ext_adapter,
+                    external_command=resolved_ext_cmd,
+                )
+            else:
+                launch_info = self._launch_worker_subagent(
+                    swarm_id=swarm_id,
+                    worker_id=worker_id,
+                    name=clean_name,
+                    role_spec=role_spec,
+                    piece=clean_piece,
+                    brief=clean_brief,
+                    provider=resolved_provider,
+                    model=resolved_model,
+                    channel=clean_channel,
+                    toolsets=toolsets,
+                    brief_seq=brief_msg["seq"],
+                )
 
         _broadcast("changed", {"swarm_id": swarm_id, "worker": clean_name, "reason": "worker.added"})
         worker_snap = self.get_worker(swarm_id, clean_name)
@@ -687,12 +764,168 @@ class SwarmEngine:
             "Swarm Board Protocol:\n"
             f"- To share updates, questions, or handoffs, call `swarm_post_message(swarm_id='{swarm_id}', author='{name}', channel='{channel}', text='...')`.\n"
             f"- To inspect earlier board posts referenced by #seq, call `swarm_read_board(swarm_id='{swarm_id}', since=0)`.\n"
+            "- For visual/UI changes, flag screenshots on their own line as `Screenshot: /absolute/path.png | short caption` so they appear in the Progress Reel.\n"
             "- Always prefix @mentions (`@coordinator`, `@<peer>`) so the recipient sees your post.\n"
             "- When finished, post `@coordinator [done] <concise summary of results/files/checks>` to the board AND return the same concise summary as your final response."
         )
         if extra_context:
             context_parts.append(extra_context)
         return goal, "\n\n".join(context_parts)
+
+    def _launch_cli_worker(
+        self,
+        *,
+        swarm_id: str,
+        worker_id: str,
+        name: str,
+        role_spec: dict[str, Any],
+        piece: str,
+        brief: str,
+        channel: str,
+        brief_seq: int,
+        cwd: str = "",
+        target_type: str = "profile",
+        target_profile: str = "",
+        external_adapter: str = "",
+        external_command: str = "",
+        provider: str = "",
+        model: str = "",
+        reasoning_effort: str = "",
+    ) -> dict[str, Any]:
+        goal, ctx_text = self._build_worker_prompt(
+            swarm_id=swarm_id,
+            name=name,
+            role_spec=role_spec,
+            piece=piece,
+            brief=brief,
+            channel=channel,
+            brief_seq=brief_seq,
+        )
+        full_prompt = f"{goal}\n\n{ctx_text}"
+        try:
+            if target_type == "profile":
+                argv = build_profile_argv(
+                    target_profile,
+                    cwd=cwd,
+                    provider=provider,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                )
+                stdin_text: str | None = full_prompt
+                label = f"profile:{target_profile}"
+            else:
+                argv, stdin_text = build_external_argv(
+                    external_adapter,
+                    full_prompt,
+                    custom_command=external_command,
+                )
+                label = f"ext:{external_adapter or 'custom'}"
+            proc = spawn_cli_process(argv, cwd=cwd)
+        except Exception as exc:
+            self._mark_worker_launch_error(swarm_id, worker_id, str(exc))
+            return {"launched": False, "reason": str(exc)}
+
+        now = _now()
+        conn = self.store.connect()
+        try:
+            conn.execute(
+                """
+                UPDATE workers
+                SET status = 'working', target_type = ?, target_label = ?,
+                    subagent_id = ?, error = '', updated_at = ?
+                WHERE id = ?
+                """,
+                (target_type, label, f"pid-{proc.pid}", now, worker_id),
+            )
+            self._bump_swarm_rev(conn, swarm_id)
+            conn.commit()
+        finally:
+            conn.close()
+
+        entry = {"proc": proc, "started_at": now, "cancelled": False}
+        with self._ctx_lock:
+            self._live_procs[worker_id] = entry
+
+        watcher = threading.Thread(
+            target=self._watch_cli_process,
+            args=(swarm_id, worker_id, name, channel, proc, stdin_text, entry),
+            name=f"hermes-swarm-cli-{name}",
+            daemon=True,
+        )
+        watcher.start()
+        return {"launched": True, "target_type": target_type, "target_label": label, "pid": proc.pid}
+
+    def _watch_cli_process(
+        self,
+        swarm_id: str,
+        worker_id: str,
+        name: str,
+        channel: str,
+        proc,
+        stdin_text: str | None,
+        entry: dict[str, Any],
+    ) -> None:
+        started = entry["started_at"]
+        try:
+            stdout, stderr = proc.communicate(input=stdin_text, timeout=900)
+            rc = proc.returncode
+        except Exception as exc:
+            stdout, stderr, rc = "", str(exc), 1
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        with self._ctx_lock:
+            self._live_procs.pop(worker_id, None)
+
+        duration = round(_now() - started, 1)
+        cancelled = bool(entry.get("cancelled"))
+        summary = (stdout or "").strip()
+        err_text = (stderr or "").strip() if rc != 0 else ""
+
+        if cancelled:
+            new_status = "stopped"
+        elif rc == 0:
+            new_status = "done"
+        else:
+            new_status = "failed"
+            if not err_text:
+                err_text = f"Process exited with code {rc}"
+
+        already_killed = False
+        conn = self.store.connect()
+        try:
+            row = conn.execute("SELECT status FROM workers WHERE id = ?", (worker_id,)).fetchone()
+            if not row:
+                return
+            if row["status"] == "killed":
+                already_killed = True
+            else:
+                conn.execute(
+                    """
+                    UPDATE workers
+                    SET status = ?, summary = ?, error = ?, api_calls = api_calls + 1,
+                        duration_seconds = duration_seconds + ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_status, summary[:8000], err_text[:1000], duration, _now(), worker_id),
+                )
+                self._bump_swarm_rev(conn, swarm_id)
+                conn.commit()
+        finally:
+            conn.close()
+
+        settings = self.store.load_settings()
+        auto_post = bool((settings.get("defaults") or {}).get("auto_post_worker_summary", True))
+        if not already_killed and auto_post:
+            if new_status == "done":
+                body = f"@coordinator [done] {summary}" if summary else "@coordinator [done] Completed."
+                self.post_board_message(swarm_id, author=name, body=body[:6000], channel=channel, steer_mentions=False)
+            elif new_status == "failed":
+                self.post_board_message(
+                    swarm_id, author=name, body=f"@coordinator [error] {err_text[:2000]}", channel=channel, steer_mentions=False
+                )
+        _broadcast("changed", {"swarm_id": swarm_id, "worker": name, "status": new_status, "reason": "worker.finished"})
 
     def _launch_worker_subagent(
         self,
@@ -1077,13 +1310,24 @@ class SwarmEngine:
     def _cancel_live_handle(self, worker_id: str, *, reason: str) -> bool:
         with self._ctx_lock:
             entry = self._live_handles.get(worker_id)
-        if not entry:
-            return False
-        try:
-            res = entry["lifecycle"].cancel(entry["handle"], reason=reason)
-            return bool(getattr(res, "accepted", False))
-        except Exception:
-            return False
+            proc_entry = self._live_procs.get(worker_id)
+        cancelled = False
+        if entry:
+            try:
+                res = entry["lifecycle"].cancel(entry["handle"], reason=reason)
+                cancelled = bool(getattr(res, "accepted", False))
+            except Exception:
+                pass
+        if proc_entry:
+            proc_entry["cancelled"] = True
+            proc = proc_entry.get("proc")
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    cancelled = True
+                except Exception:
+                    pass
+        return cancelled
 
     def kill_worker(self, swarm_id: str, name: str, *, reason: str = "Stopped by coordinator") -> dict[str, Any]:
         clean_name = name.strip().lower()
@@ -1133,8 +1377,11 @@ class SwarmEngine:
     def _row_to_worker(self, row) -> dict[str, Any]:
         wid = row["id"]
         with self._ctx_lock:
-            live = self._live_handles.get(wid)
+            live = self._live_handles.get(wid) or self._live_procs.get(wid)
         live_elapsed = round(_now() - live["started_at"], 1) if live else 0.0
+        keys = row.keys()
+        t_type = row["target_type"] if "target_type" in keys else "model"
+        t_label = row["target_label"] if "target_label" in keys else ""
         return {
             "id": wid,
             "swarm_id": row["swarm_id"],
@@ -1146,6 +1393,8 @@ class SwarmEngine:
             "model": row["model"],
             "reasoning_effort": row["reasoning_effort"],
             "toolsets": _parse_json(row["toolsets_json"], []),
+            "target_type": t_type or "model",
+            "target_label": t_label or "",
             "status": row["status"],
             "channel": row["channel"],
             "subagent_id": row["subagent_id"],
@@ -1158,6 +1407,77 @@ class SwarmEngine:
             "updated_at": float(row["updated_at"]),
             "is_live": live is not None,
         }
+
+    # ── Screenshot Progress Reel ─────────────────────────────────────────────
+
+    def add_reel_frame(
+        self,
+        swarm_id: str,
+        *,
+        path: str,
+        caption: str = "",
+        author: str = "coordinator",
+        seq: int = 0,
+    ) -> dict[str, Any]:
+        clean_path = (path or "").strip()
+        if not clean_path:
+            raise ValueError("Screenshot path is required.")
+        p = Path(clean_path).expanduser()
+        if p.suffix.lower() not in _ALLOWED_IMAGE_EXTS:
+            raise ValueError(f"Unsupported image extension {p.suffix!r}; allowed: .png, .jpg, .jpeg, .webp")
+        frame_id = _new_id("frm")
+        now = _now()
+        conn = self.store.connect()
+        try:
+            row = conn.execute("SELECT id FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
+            if not row:
+                raise ValueError(f"Unknown swarm: {swarm_id}")
+            conn.execute(
+                """
+                INSERT INTO reel_frames (id, swarm_id, seq, author, path, caption, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (frame_id, swarm_id, int(seq or 0), (author or "coordinator").strip().lower(), str(p), (caption or "").strip()[:140], now),
+            )
+            self._bump_swarm_rev(conn, swarm_id)
+            conn.commit()
+        finally:
+            conn.close()
+        _broadcast("changed", {"swarm_id": swarm_id, "reason": "reel.added"})
+        return {
+            "id": frame_id,
+            "swarm_id": swarm_id,
+            "seq": int(seq or 0),
+            "author": (author or "coordinator").strip().lower(),
+            "path": str(p),
+            "caption": (caption or "").strip()[:140],
+            "created_at": now,
+        }
+
+    def get_reel_frames(self, swarm_id: str, *, include_data_urls: bool = False) -> list[dict[str, Any]]:
+        conn = self.store.connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM reel_frames WHERE swarm_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 36",
+                (swarm_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item: dict[str, Any] = {
+                "id": r["id"],
+                "swarm_id": r["swarm_id"],
+                "seq": int(r["seq"]),
+                "author": r["author"],
+                "path": r["path"],
+                "caption": r["caption"],
+                "created_at": float(r["created_at"]),
+            }
+            if include_data_urls:
+                item["data_url"], item["error"] = _safe_image_data_url(r["path"])
+            out.append(item)
+        return out
 
     # ── Shared Message Board ─────────────────────────────────────────────────
 
@@ -1225,6 +1545,16 @@ class SwarmEngine:
         for wid in workers_to_steer:
             if self._steer_live_handle(wid, f"[Board #{seq} from @{clean_author} in #{clean_channel}]: {clean_body}"):
                 steered_count += 1
+
+        # Auto-extract Antigravity-style `Screenshot: <path> | <caption>` lines into the Progress Reel
+        for match in _SCREENSHOT_RE.finditer(clean_body):
+            img_path = (match.group(1) or "").strip()
+            img_cap = (match.group(2) or "").strip()
+            if img_path and Path(img_path).suffix.lower() in _ALLOWED_IMAGE_EXTS:
+                try:
+                    self.add_reel_frame(swarm_id, path=img_path, caption=img_cap, author=clean_author, seq=seq)
+                except Exception:
+                    pass
 
         msg = {
             "swarm_id": swarm_id,
@@ -1470,7 +1800,34 @@ class SwarmEngine:
             "milestones": list(plan.get("milestones") or []),
             "tasks": dict(plan.get("tasks") or {}),
             "messages": messages,
+            "reel": self.get_reel_frames(swarm_id, include_data_urls=False),
         }
+
+
+def _safe_image_data_url(raw_path: str) -> tuple[str | None, str | None]:
+    p = Path(raw_path).expanduser()
+    if p.suffix.lower() not in _ALLOWED_IMAGE_EXTS:
+        return None, "Unsupported image type"
+    try:
+        from agent.file_safety import get_read_block_error
+
+        blocked = get_read_block_error(str(p))
+        if blocked:
+            return None, str(blocked)
+    except Exception:
+        pass
+    if not p.is_file():
+        return None, "File not found on backend host"
+    try:
+        size = p.stat().st_size
+        if size > _MAX_IMAGE_BYTES:
+            return None, f"Image exceeds {_MAX_IMAGE_BYTES // (1024 * 1024)} MB cap"
+        raw = p.read_bytes()
+    except OSError as exc:
+        return None, str(exc)
+    mime = mimetypes.guess_type(str(p))[0] or "image/png"
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}", None
 
 
 # Process-wide singleton used by tools, CLI, and FastAPI plugin_api.py

@@ -59,6 +59,9 @@ SCHEMAS: list[dict[str, Any]] = [
                 "brief": {"type": "string", "description": "Complete self-contained assignment: what it owns, what not to touch, and what 'done' looks like."},
                 "provider": {"type": "string", "description": "Optional Hermes provider slug override (otherwise uses the role's configured provider)."},
                 "model": {"type": "string", "description": "Optional model id override (otherwise uses the role's configured model)."},
+                "target_type": {"type": "string", "enum": ["model", "profile", "external"], "description": "Optional execution backend override: 'model' (default), 'profile' (named Hermes profile), or 'external' (CLI agent like claude/codex/devin)."},
+                "target_profile": {"type": "string", "description": "Named Hermes profile when target_type='profile' (e.g. 'coder', 'qa')."},
+                "external_adapter": {"type": "string", "description": "External CLI adapter when target_type='external' ('claude', 'codex', 'devin', 'grok', 'opencode', 'custom')."},
                 "channel": {"type": "string", "description": "Board channel (defaults to 'main')."},
                 "launch": {"type": "boolean", "description": "Launch subagent immediately (default true)."},
             },
@@ -210,10 +213,27 @@ SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "swarm_list_models",
         "description": (
-            "List available Hermes providers/models and the user's current 'Who handles what' role-to-model assignments "
-            "from Settings → Plugins → Swarm."
+            "List available Hermes providers/models, named Hermes profiles, external CLI agents, and the user's current "
+            "'Who handles what' role assignments from Settings → Plugins → Swarm."
         ),
         "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "swarm_add_screenshot",
+        "description": (
+            "Attach a UI screenshot frame to the swarm's visual Progress Reel (also auto-extracted whenever a board "
+            "message includes a line like `Screenshot: /abs/path.png | short caption`)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "swarm_id": {"type": "string", "description": "Target swarm id (defaults to active swarm)."},
+                "path": {"type": "string", "description": "Absolute path to a .png, .jpg, .jpeg, or .webp screenshot."},
+                "caption": {"type": "string", "description": "Short caption describing what changed (at most 12 words)."},
+                "author": {"type": "string", "description": "Worker or coordinator name (default 'coordinator')."},
+            },
+            "required": ["path"],
+        },
     },
 ]
 
@@ -248,6 +268,9 @@ def _h_add_worker(args: dict[str, Any], **kw: Any) -> dict[str, Any]:
         model=str(args.get("model") or ""),
         channel=str(args.get("channel") or "main"),
         launch=bool(args.get("launch", True)),
+        target_type=str(args.get("target_type") or ""),
+        target_profile=str(args.get("target_profile") or ""),
+        external_adapter=str(args.get("external_adapter") or ""),
     )
     return {"ok": True, "swarm_id": sid, **res}
 
@@ -360,9 +383,22 @@ def _h_list_models(args: dict[str, Any], **kw: Any) -> dict[str, Any]:
     return {
         "ok": True,
         "models": eng.get_models(),
+        "targets": eng.get_targets(),
         "roles": eng.get_settings().get("roles", []),
         "defaults": eng.get_settings().get("defaults", {}),
     }
+
+
+def _h_add_screenshot(args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    eng = get_engine()
+    sid = eng.resolve_active_swarm_id(args.get("swarm_id"))
+    frame = eng.add_reel_frame(
+        sid,
+        path=str(args.get("path") or ""),
+        caption=str(args.get("caption") or ""),
+        author=str(args.get("author") or "coordinator"),
+    )
+    return {"ok": True, "frame": frame}
 
 
 HANDLERS: dict[str, Callable[..., str]] = {
@@ -377,4 +413,5 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "swarm_kill_worker": _wrap(_h_kill),
     "swarm_update_plan": _wrap(_h_update_plan),
     "swarm_list_models": _wrap(_h_list_models),
+    "swarm_add_screenshot": _wrap(_h_add_screenshot),
 }

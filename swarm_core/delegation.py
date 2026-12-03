@@ -61,13 +61,16 @@ def build_delegation_provider():
             match = next((r for r in roles if r.get("id") == requested), None)
             if match is None:
                 raise DelegationRouteError(f"Unknown swarm_role {requested!r}.")
-            route: dict[str, Any] = {"label": match.get("label") or requested}
+            label = match.get("label") or requested
+            if match.get("target_type") == "profile" and match.get("target_profile"):
+                return {"profile": str(match["target_profile"]).strip(), "label": label}
+            route: dict[str, Any] = {"label": label}
             if match.get("provider"):
                 route["provider"] = match["provider"]
             if match.get("model"):
                 route["model"] = match["model"]
             if match.get("reasoning_effort"):
                 route["reasoning_effort"] = match["reasoning_effort"]
-            return route if (route.get("provider") or route.get("model")) else {**dict(config), "label": route["label"]}
+            return route if (route.get("provider") or route.get("model")) else {**dict(config), "label": label}
 
     return SwarmRolesDelegationProvider()
