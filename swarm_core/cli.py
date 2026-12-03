@@ -48,7 +48,13 @@ def slash_handler(raw_args: str = "", **kwargs: Any) -> str:
             settings = eng.get_settings()
             lines = ["**Swarm Roles (Who handles what):**"]
             for r in settings.get("roles", []):
-                target = f"{r['provider']}/{r['model']}".strip("/") or "inherit active model"
+                ttype = r.get("target_type") or "model"
+                if ttype == "profile" and r.get("target_profile"):
+                    target = f"profile:{r['target_profile']}"
+                elif ttype == "external":
+                    target = f"ext:{r.get('external_adapter') or 'custom'}"
+                else:
+                    target = f"{r['provider']}/{r['model']}".strip("/") or "inherit active model"
                 lines.append(f"- **{r['label']}** (`{r['id']}`): `{target}` · toolset `{r['toolset_preset']}`")
             lines.append("\nConfigure in **Settings → Plugins → Swarm**.")
             return "\n".join(lines)
@@ -103,7 +109,7 @@ def _format_status(eng, swarm_id: str | None) -> str:
     if snap["workers"]:
         lines.append("\n**Roster:**")
         for w in snap["workers"]:
-            model_lbl = f"{w['provider']}/{w['model']}".strip("/") or "inherit"
+            model_lbl = w.get("target_label") or f"{w['provider']}/{w['model']}".strip("/") or "inherit"
             lines.append(f"- `@{w['name']}` ({w['role_id']}) [{w['status']}] `{model_lbl}` — {w['piece']}")
     if snap["messages"]:
         lines.append("\n**Latest board posts:**")

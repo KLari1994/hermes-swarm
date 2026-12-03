@@ -210,6 +210,24 @@ async def switch_worker_model(swarm_id: str, worker_name: str, request: Request)
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/swarms/{swarm_id}/workers/{worker_name}/run")
+async def run_worker_turn(swarm_id: str, worker_name: str, request: Request) -> dict[str, Any]:
+    body = await _json_body(request)
+    eng = get_engine()
+    try:
+        res = await asyncio.to_thread(
+            eng.run_worker_turn,
+            swarm_id,
+            worker_name,
+            str(body.get("instruction") or ""),
+            provider=body.get("provider"),
+            model=body.get("model"),
+        )
+        return {"ok": True, **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/swarms/{swarm_id}/workers/{worker_name}/steer")
 async def steer_worker(swarm_id: str, worker_name: str, request: Request) -> dict[str, Any]:
     body = await _json_body(request)

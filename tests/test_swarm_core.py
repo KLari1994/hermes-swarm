@@ -225,10 +225,11 @@ class SwarmCoreTest(unittest.TestCase):
         # Auto-posted [done] message should be on the board
         self.assertTrue(any(m["is_done"] and m["author"] == "parser" for m in snap["messages"]))
 
-        # Switch worker model live
+        # Switch worker model live & verify target_label stays in sync
         sw = self.engine.switch_worker_model(sid, "parser", provider="anthropic", model="claude-sonnet-4")
         self.assertEqual(sw["worker"]["provider"], "anthropic")
         self.assertEqual(sw["worker"]["model"], "claude-sonnet-4")
+        self.assertEqual(sw["worker"]["target_label"], "anthropic/claude-sonnet-4")
 
         # Kill worker
         killed = self.engine.kill_worker(sid, "parser", reason="Task complete")
@@ -344,6 +345,57 @@ class SwarmCoreTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0]["caption"], "Header aligned cleanly")
         self.assertTrue(frames[0]["data_url"].startswith("data:image/png;base64,"))
+
+        # Follow-up turn on an external CLI worker must re-dispatch via CLI (not subagent)
+        # AND wait_for_board must receive the auto-posted [done] without racing to empty all_idle!
+        head_before = self.engine.get_swarm_snapshot(sid)["head_seq"]
+        turn = self.engine.run_worker_turn(sid, "extbot", instruction="")
+        self.assertEqual(turn["mode"], "launched")
+        self.assertEqual(turn["execution"].get("target_type"), "external")
+        waited = self.engine.wait_for_board(sid, since=turn["seq"], mentions_only=True, timeout_seconds=5.0)
+        self.assertTrue(waited["woke"])
+        self.assertEqual(waited["reason"], "messages")
+        self.assertTrue(any(m["is_done"] and m["author"] == "extbot" for m in waited["messages"]))
+        self.assertGreater(waited["head_seq"], head_before)
+
+    def test_external_adapter_defaults_and_target_prompt(self):
+        # Switching a role to external with empty adapter must default to 'claude'
+        s = self.engine.get_settings()
+        s["roles"].append({
+            "id": "ext-default",
+            "label": "Default External",
+            "target_type": "external",
+            "external_adapter": "",
+        })
+        saved = self.engine.update_settings(s)
+        role = find_role(saved, "ext-default")
+        self.assertEqual(role["external_adapter"], "claude")
+
+        # External/profile prompts should NOT instruct workers to call swarm_post_message
+        _, ext_ctx = self.engine._build_worker_prompt(
+            swarm_id="swarm-1",
+            name="extbot",
+            role_spec=role,
+            piece="Audit",
+            brief="Check code",
+            channel="main",
+            brief_seq=1,
+            target_type="external",
+        )
+        self.assertNotIn("swarm_post_message", ext_ctx)
+        self.assertIn("automatically", ext_ctx)
+
+        _, sub_ctx = self.engine._build_worker_prompt(
+            swarm_id="swarm-1",
+            name="subbot",
+            role_spec=role,
+            piece="Audit",
+            brief="Check code",
+            channel="main",
+            brief_seq=1,
+            target_type="model",
+        )
+        self.assertIn("swarm_post_message", sub_ctx)
 
 
 if __name__ == "__main__":

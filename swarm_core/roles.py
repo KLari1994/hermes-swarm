@@ -356,9 +356,11 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
                 ttype = "model"
             tprof = str(item.get("target_profile") or "").strip()[:64]
             ext_adapter = str(item.get("external_adapter") or "").strip().lower()
+            ext_cmd = str(item.get("external_command") or "").strip()[:400]
             if ext_adapter and ext_adapter not in EXTERNAL_ADAPTERS:
                 ext_adapter = "custom"
-            ext_cmd = str(item.get("external_command") or "").strip()[:400]
+            if ttype == "external" and not ext_adapter:
+                ext_adapter = "custom" if ext_cmd else "claude"
 
             sanitized_roles.append({
                 "id": rid,

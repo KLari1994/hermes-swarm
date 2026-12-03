@@ -1061,7 +1061,7 @@ function openSwarmSettings(subpage) {
 
 function buildKickoffPrompt(swarm) {
   const rosterNote = (swarm.workers && swarm.workers.length)
-    ? ` Pre-planned bots already on the roster: ${swarm.workers.map(w => `@${w.name} (${w.role_id}: ${w.piece})`).join(', ')} — launch them with swarm_assign_worker or adjust as needed.`
+    ? ` Existing bots on the roster: ${swarm.workers.map(w => `@${w.name} [${w.status}] (${w.role_id}: ${w.piece})`).join(', ')} — launch or retry waiting/failed bots with swarm_assign_worker (or adjust as needed).`
     : ' Split the goal into 2–4 non-colliding pieces and immediately spawn workers with swarm_add_worker(swarm_id="' + swarm.id + '", launch=true).'
   return (
     `You are the Swarm Coordinator for swarm \`${swarm.id}\`: "${swarm.goal.title}"` +
@@ -1318,8 +1318,13 @@ function SettingsRolesPage() {
             label,
             icon: 'hubot',
             hue: Number(newRoleHue) || 285,
+            accessory: 'wrench',
             builtin: false,
             description: newRoleDesc.trim() || `Custom specialist role: ${label}`,
+            target_type: 'model',
+            target_profile: '',
+            external_adapter: '',
+            external_command: '',
             provider: newRoleProvider,
             model: newRoleModel,
             reasoning_effort: '',
@@ -1433,7 +1438,10 @@ function SettingsRolesPage() {
                         key: k,
                         type: 'button',
                         'data-active': (role.target_type || 'model') === k ? '1' : '0',
-                        onClick: () => updateRole(idx, { target_type: k }),
+                        onClick: () => updateRole(idx, {
+                          target_type: k,
+                          ...(k === 'external' && !role.external_adapter ? { external_adapter: 'claude' } : {}),
+                        }),
                       }, lbl)
                     )
                   )
@@ -1832,7 +1840,7 @@ function NewSwarmForm({ settings, onCreated, onCancel }) {
               h(NousGirlSprite, { size: 22, role: w.role, status: 'waiting', roles, seed: w.name, animate: false }),
               h('strong', null, `@${w.name}`),
               h('span', { className: 'hs-muted' }, `· ${w.role}`),
-              h('span', { className: 'hs-mono hs-muted' }, `(${formatModelBadge(roleCfg?.provider, roleCfg?.model)})`)
+              h('span', { className: 'hs-mono hs-muted' }, `(${formatTargetBadge(roleCfg)})`)
             )
           })
         )
@@ -2514,6 +2522,15 @@ function OverviewTab({ swarm, settings, onSelectBot, onJumpSeq }) {
   const wc = swarm.worker_counts || {}
   const liveTotal = Math.max(0, (wc.total || 0) - (wc.killed || 0))
   const pct = liveTotal > 0 ? Math.round(((wc.done || 0) / liveTotal) * 100) : 0
+  const coordLiveMap = useValue($coordLive)
+  const busyBySession = useValue((host && host.state && host.state.busyBySession) || $emptyObj) || {}
+  const live = (coordLiveMap && coordLiveMap[swarm.id]) || null
+  const coordSessionId = (live && live.storedId) || (swarm.coordinator && swarm.coordinator.session_id) || ''
+  const coordBusy = Boolean(
+    (live && live.busy) ||
+    (live && live.runtimeId && busyBySession[live.runtimeId]) ||
+    (coordSessionId && busyBySession[coordSessionId])
+  )
   const workerMap = useMemo(() => {
     const map = {}
     for (const w of swarm.workers || []) map[w.name] = w
@@ -2543,9 +2560,16 @@ function OverviewTab({ swarm, settings, onSelectBot, onJumpSeq }) {
           h('span', { className: statusPillClass(swarm.status === 'done' ? 'done' : wc.working ? 'working' : 'waiting') },
             swarm.status === 'done' ? 'Completed' : `${wc.working || 0} working · ${wc.done || 0}/${liveTotal} done`
           ),
-          h('button', { type: 'button', className: 'hs-btn hs-btn-primary', onClick: () => launchKickoffInChat(swarm, settings) },
-            iconEl('rocket', 12), 'Launch Coordinator'
-          )
+          coordSessionId && h('button', {
+            type: 'button',
+            className: 'hs-btn',
+            onClick: () => host && typeof host.openSession === 'function' && host.openSession(coordSessionId),
+          }, iconEl('comment', 12), 'Open Chat'),
+          (!coordBusy && swarm.status !== 'done') && h('button', {
+            type: 'button',
+            className: coordSessionId ? 'hs-btn' : 'hs-btn hs-btn-primary',
+            onClick: () => launchKickoffInChat(swarm, settings),
+          }, iconEl('rocket', 12), coordSessionId ? 'New Coordinator Turn' : 'Launch Coordinator')
         )
       ),
       h('div', { className: 'hs-bar-track' },
@@ -2749,6 +2773,45 @@ function BotsTab({ swarm, settings, catalog, onJumpSeq }) {
     }
   }
 
+  const retryBot = async () => {
+    if (!CTX || !selected) return
+    setBusy(true)
+    try {
+      const ttype = selected.target_type || 'model'
+      if (ttype === 'profile' || ttype === 'external') {
+        const res = await CTX.rest(`/swarms/${encodeURIComponent(swarm.id)}/workers/${encodeURIComponent(selected.name)}/run`, {
+          method: 'POST',
+          body: { instruction: selected.brief || '' },
+        })
+        await fetchState(swarm.id)
+        host.notify({
+          kind: res?.execution?.launched ? 'success' : 'warning',
+          message: res?.execution?.launched
+            ? `Launched @${selected.name} (${formatTargetBadge(selected)}).`
+            : `Could not launch @${selected.name}: ${res?.execution?.reason || 'check settings'}`,
+        })
+      } else {
+        const liveMap = $coordLive.get() || {}
+        const live = liveMap[swarm.id]
+        const targetSid = (live && live.runtimeId) || (swarm.coordinator && swarm.coordinator.session_id) || ''
+        if (targetSid && host && typeof host.request === 'function') {
+          await host.request('prompt.submit', {
+            session_id: targetSid,
+            text: `Retry swarm worker @${selected.name} in swarm \`${swarm.id}\` by calling \`swarm_assign_worker(swarm_id="${swarm.id}", name="${selected.name}", instruction="")\` (keeping its updated model/settings), then wait for its result with \`swarm_wait\`.`,
+          })
+          setCoordLive(swarm.id, { busy: true, statusText: `Coordinator retrying @${selected.name}…` })
+          host.notify({ kind: 'success', message: `Asked Coordinator to retry @${selected.name}.` })
+        } else {
+          await launchKickoffInChat(swarm, settings)
+        }
+      }
+    } catch (err) {
+      host.notifyError?.(err, `Could not retry @${selected.name}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const botMessages = useMemo(() => {
     if (!selected) return []
     const nm = selected.name.toLowerCase()
@@ -2836,7 +2899,7 @@ function BotsTab({ swarm, settings, catalog, onJumpSeq }) {
             h('div', { className: 'hs-card hs-col', style: { gap: '10px' } },
               h('div', { className: 'hs-between hs-wrap' },
                 h('div', { className: 'hs-row' },
-                  h(NousGirlSprite, { size: 48, role: selected.role_id, status: selected.status, roles, seed: `detail-${selected.id}` }),
+                  h(NousGirlSprite, { size: 48, role: selected.role_id, status: selected.status, roles, seed: `detail-${selected.id}`, targetType: selected.target_type || 'model' }),
                   h('div', { className: 'hs-col', style: { gap: '3px' } },
                     h('div', { className: 'hs-row hs-wrap' },
                       h('strong', { style: { fontSize: '15px' } }, `@${selected.name}`),
@@ -2852,6 +2915,12 @@ function BotsTab({ swarm, settings, catalog, onJumpSeq }) {
                 ),
                 h('div', { className: 'hs-row' },
                   h('span', { className: statusPillClass(selected.status) }, selected.status),
+                  (selected.status === 'failed' || selected.status === 'stopped' || selected.status === 'waiting') && h('button', {
+                    type: 'button',
+                    className: 'hs-btn hs-btn-primary',
+                    disabled: busy,
+                    onClick: retryBot,
+                  }, iconEl('debug-restart', 12), selected.status === 'waiting' ? 'Launch Bot' : 'Retry Bot'),
                   selected.status !== 'killed' && h('button', {
                     type: 'button',
                     className: 'hs-btn hs-btn-danger',

@@ -619,7 +619,9 @@ class SwarmEngine:
             ).fetchone()
             if exists:
                 raise ValueError(
-                    f"Worker {clean_name!r} already exists in this swarm. Pick a new name (e.g. {clean_name}-2)."
+                    f"Worker {clean_name!r} already exists in this swarm. "
+                    f"Use swarm_assign_worker to retry or give a follow-up turn to an existing worker, "
+                    f"or pick a new name (e.g. {clean_name}-2)."
                 )
             active_working = conn.execute(
                 "SELECT COUNT(*) AS c FROM workers WHERE swarm_id = ? AND status = 'working'", (swarm_id,)
@@ -679,52 +681,25 @@ class SwarmEngine:
 
         launch_info: dict[str, Any] = {"launched": False, "reason": "launch=False"}
         if launch:
-            if resolved_target_type == "profile":
-                launch_info = self._launch_cli_worker(
-                    swarm_id=swarm_id,
-                    worker_id=worker_id,
-                    name=clean_name,
-                    role_spec=role_spec,
-                    piece=clean_piece,
-                    brief=clean_brief,
-                    channel=clean_channel,
-                    brief_seq=brief_msg["seq"],
-                    cwd=swarm_cwd,
-                    target_type="profile",
-                    target_profile=resolved_profile,
-                    provider=resolved_provider,
-                    model=resolved_model,
-                    reasoning_effort=resolved_effort,
-                )
-            elif resolved_target_type == "external":
-                launch_info = self._launch_cli_worker(
-                    swarm_id=swarm_id,
-                    worker_id=worker_id,
-                    name=clean_name,
-                    role_spec=role_spec,
-                    piece=clean_piece,
-                    brief=clean_brief,
-                    channel=clean_channel,
-                    brief_seq=brief_msg["seq"],
-                    cwd=swarm_cwd,
-                    target_type="external",
-                    external_adapter=resolved_ext_adapter,
-                    external_command=resolved_ext_cmd,
-                )
-            else:
-                launch_info = self._launch_worker_subagent(
-                    swarm_id=swarm_id,
-                    worker_id=worker_id,
-                    name=clean_name,
-                    role_spec=role_spec,
-                    piece=clean_piece,
-                    brief=clean_brief,
-                    provider=resolved_provider,
-                    model=resolved_model,
-                    channel=clean_channel,
-                    toolsets=toolsets,
-                    brief_seq=brief_msg["seq"],
-                )
+            launch_info = self._dispatch_worker_run(
+                swarm_id=swarm_id,
+                worker_id=worker_id,
+                name=clean_name,
+                role_spec=role_spec,
+                piece=clean_piece,
+                brief=clean_brief,
+                channel=clean_channel,
+                brief_seq=brief_msg["seq"],
+                cwd=swarm_cwd,
+                target_type=resolved_target_type,
+                target_profile=resolved_profile,
+                external_adapter=resolved_ext_adapter,
+                external_command=resolved_ext_cmd,
+                provider=resolved_provider,
+                model=resolved_model,
+                reasoning_effort=resolved_effort,
+                toolsets=toolsets,
+            )
 
         _broadcast("changed", {"swarm_id": swarm_id, "worker": clean_name, "reason": "worker.added"})
         worker_snap = self.get_worker(swarm_id, clean_name)
@@ -733,6 +708,78 @@ class SwarmEngine:
             "brief_seq": brief_msg["seq"],
             "execution": launch_info,
         }
+
+    def _dispatch_worker_run(
+        self,
+        *,
+        swarm_id: str,
+        worker_id: str,
+        name: str,
+        role_spec: dict[str, Any],
+        piece: str,
+        brief: str,
+        channel: str,
+        brief_seq: int,
+        cwd: str = "",
+        target_type: str = "model",
+        target_profile: str = "",
+        external_adapter: str = "",
+        external_command: str = "",
+        provider: str = "",
+        model: str = "",
+        reasoning_effort: str = "",
+        toolsets: tuple[str, ...] | None = None,
+        extra_context: str = "",
+    ) -> dict[str, Any]:
+        ttype = (target_type or "model").strip().lower()
+        if ttype == "profile" and target_profile:
+            return self._launch_cli_worker(
+                swarm_id=swarm_id,
+                worker_id=worker_id,
+                name=name,
+                role_spec=role_spec,
+                piece=piece,
+                brief=brief,
+                channel=channel,
+                brief_seq=brief_seq,
+                cwd=cwd,
+                target_type="profile",
+                target_profile=target_profile,
+                provider=provider,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                extra_context=extra_context,
+            )
+        if ttype == "external":
+            return self._launch_cli_worker(
+                swarm_id=swarm_id,
+                worker_id=worker_id,
+                name=name,
+                role_spec=role_spec,
+                piece=piece,
+                brief=brief,
+                channel=channel,
+                brief_seq=brief_seq,
+                cwd=cwd,
+                target_type="external",
+                external_adapter=external_adapter or "claude",
+                external_command=external_command,
+                extra_context=extra_context,
+            )
+        return self._launch_worker_subagent(
+            swarm_id=swarm_id,
+            worker_id=worker_id,
+            name=name,
+            role_spec=role_spec,
+            piece=piece,
+            brief=brief,
+            provider=provider,
+            model=model,
+            channel=channel,
+            toolsets=toolsets,
+            brief_seq=brief_seq,
+            extra_context=extra_context,
+        )
 
     def _build_worker_prompt(
         self,
@@ -745,6 +792,7 @@ class SwarmEngine:
         channel: str,
         brief_seq: int,
         extra_context: str = "",
+        target_type: str = "model",
     ) -> tuple[str, str]:
         role_instr = (role_spec.get("instructions") or "").strip()
         goal = (
@@ -761,14 +809,22 @@ class SwarmEngine:
         ]
         if role_instr:
             context_parts.append(f"Role guidance: {role_instr}")
-        context_parts.append(
-            "Swarm Board Protocol:\n"
-            f"- To share updates, questions, or handoffs, call `swarm_post_message(swarm_id='{swarm_id}', author='{name}', channel='{channel}', text='...')`.\n"
-            f"- To inspect earlier board posts referenced by #seq, call `swarm_read_board(swarm_id='{swarm_id}', since=0)`.\n"
-            "- For visual/UI changes, flag screenshots on their own line as `Screenshot: /absolute/path.png | short caption` so they appear in the Progress Reel.\n"
-            "- Always prefix @mentions (`@coordinator`, `@<peer>`) so the recipient sees your post.\n"
-            "- When finished, post `@coordinator [done] <concise summary of results/files/checks>` to the board AND return the same concise summary as your final response."
-        )
+        if target_type == "model":
+            context_parts.append(
+                "Swarm Board Protocol:\n"
+                f"- To share updates, questions, or handoffs, call `swarm_post_message(swarm_id='{swarm_id}', author='{name}', channel='{channel}', text='...')`.\n"
+                f"- To inspect earlier board posts referenced by #seq, call `swarm_read_board(swarm_id='{swarm_id}', since=0)`.\n"
+                "- For visual/UI changes, flag screenshots on their own line as `Screenshot: /absolute/path.png | short caption` so they appear in the Progress Reel.\n"
+                "- Always prefix @mentions (`@coordinator`, `@<peer>`) so the recipient sees your post.\n"
+                "- When finished, post `@coordinator [done] <concise summary of results/files/checks>` to the board AND return the same concise summary as your final response."
+            )
+        else:
+            context_parts.append(
+                "Swarm Output Protocol:\n"
+                "- You are running as an isolated specialist worker; your final response will be posted automatically to the Swarm Board as `@coordinator [done]`.\n"
+                "- For visual/UI changes, include any screenshot on its own line as `Screenshot: /absolute/path.png | short caption` so it appears in the Swarm Progress Reel.\n"
+                "- Keep your final response self-contained with concrete file paths, findings, or verification results."
+            )
         if extra_context:
             context_parts.append(extra_context)
         return goal, "\n\n".join(context_parts)
@@ -792,6 +848,7 @@ class SwarmEngine:
         provider: str = "",
         model: str = "",
         reasoning_effort: str = "",
+        extra_context: str = "",
     ) -> dict[str, Any]:
         goal, ctx_text = self._build_worker_prompt(
             swarm_id=swarm_id,
@@ -801,6 +858,8 @@ class SwarmEngine:
             brief=brief,
             channel=channel,
             brief_seq=brief_seq,
+            extra_context=extra_context,
+            target_type=target_type,
         )
         full_prompt = f"{goal}\n\n{ctx_text}"
         try:
@@ -901,21 +960,11 @@ class SwarmEngine:
                 return
             if row["status"] == "killed":
                 already_killed = True
-            else:
-                conn.execute(
-                    """
-                    UPDATE workers
-                    SET status = ?, summary = ?, error = ?, api_calls = api_calls + 1,
-                        duration_seconds = duration_seconds + ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (new_status, summary[:8000], err_text[:1000], duration, _now(), worker_id),
-                )
-                self._bump_swarm_rev(conn, swarm_id)
-                conn.commit()
         finally:
             conn.close()
 
+        # Post auto-summary BEFORE marking worker non-working so wait_for_board never races
+        # and returns all_idle before the [done]/[error] message lands on the board.
         settings = self.store.load_settings()
         auto_post = bool((settings.get("defaults") or {}).get("auto_post_worker_summary", True))
         if not already_killed and auto_post:
@@ -926,6 +975,26 @@ class SwarmEngine:
                 self.post_board_message(
                     swarm_id, author=name, body=f"@coordinator [error] {err_text[:2000]}", channel=channel, steer_mentions=False
                 )
+
+        if not already_killed:
+            conn = self.store.connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE workers
+                    SET status = ?, summary = ?, error = ?, api_calls = api_calls + 1,
+                        duration_seconds = duration_seconds + ?, updated_at = ?
+                    WHERE id = ? AND status != 'killed'
+                    """,
+                    (new_status, summary[:8000], err_text[:1000], duration, _now(), worker_id),
+                )
+                self._bump_swarm_rev(conn, swarm_id)
+                conn.commit()
+            finally:
+                conn.close()
+
+        with self._board_cond:
+            self._board_cond.notify_all()
         _broadcast("changed", {"swarm_id": swarm_id, "worker": name, "status": new_status, "reason": "worker.finished"})
 
     def _launch_worker_subagent(
@@ -969,7 +1038,7 @@ class SwarmEngine:
             "goal": goal,
             "context": context_text,
             "role": "leaf",
-            "correlation_id": f"{swarm_id}:{name}:{int(_now() * 1000)}",
+            "correlation_id": f"{swarm_id}:{name}:{_new_id('c')}",
             "metadata": {
                 "plugin": PLUGIN_ID,
                 "swarm_id": swarm_id,
@@ -1124,18 +1193,6 @@ class SwarmEngine:
                 return
             if row["status"] == "killed":
                 already_killed = True
-            else:
-                conn.execute(
-                    """
-                    UPDATE workers
-                    SET status = ?, summary = ?, error = ?, api_calls = api_calls + ?,
-                        duration_seconds = duration_seconds + ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (new_status, summary[:8000], err_text[:1000], api_calls, duration, _now(), worker_id),
-                )
-                self._bump_swarm_rev(conn, swarm_id)
-                conn.commit()
             done_row = conn.execute(
                 "SELECT id FROM board_messages WHERE swarm_id = ? AND author = ? AND is_done = 1 AND created_at >= ? LIMIT 1",
                 (swarm_id, name, started - 1.0),
@@ -1144,6 +1201,8 @@ class SwarmEngine:
         finally:
             conn.close()
 
+        # Post auto-summary BEFORE marking worker non-working so wait_for_board never races
+        # and returns all_idle before the [done]/[error] message lands on the board.
         settings = self.store.load_settings()
         auto_post = bool((settings.get("defaults") or {}).get("auto_post_worker_summary", True))
         if not already_killed and auto_post:
@@ -1154,6 +1213,25 @@ class SwarmEngine:
                 body = f"@coordinator [error] {err_text or 'Worker failed without details.'}"
                 self.post_board_message(swarm_id, author=name, body=body[:2000], channel=channel, steer_mentions=False)
 
+        if not already_killed:
+            conn = self.store.connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE workers
+                    SET status = ?, summary = ?, error = ?, api_calls = api_calls + ?,
+                        duration_seconds = duration_seconds + ?, updated_at = ?
+                    WHERE id = ? AND status != 'killed'
+                    """,
+                    (new_status, summary[:8000], err_text[:1000], api_calls, duration, _now(), worker_id),
+                )
+                self._bump_swarm_rev(conn, swarm_id)
+                conn.commit()
+            finally:
+                conn.close()
+
+        with self._board_cond:
+            self._board_cond.notify_all()
         _broadcast("changed", {"swarm_id": swarm_id, "worker": name, "status": new_status, "reason": "worker.finished"})
 
     def switch_worker_model(
@@ -1177,12 +1255,19 @@ class SwarmEngine:
                 raise ValueError(f"Unknown worker {clean_name!r} in swarm {swarm_id}.")
             if row["status"] == "killed":
                 raise ValueError(f"Worker {clean_name!r} is killed; add a new worker instead.")
+            swarm_row = conn.execute("SELECT cwd FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
+            swarm_cwd = (swarm_row["cwd"] if swarm_row else "") or ""
             new_provider = provider.strip()
             new_model = model.strip()
             new_effort = row["reasoning_effort"] if reasoning_effort is None else reasoning_effort.strip()
+            keys = row.keys()
+            w_target_type = (row["target_type"] if "target_type" in keys else "model") or "model"
+            w_target_label = (row["target_label"] if "target_label" in keys else "") or ""
+            if w_target_type == "model":
+                w_target_label = f"{new_provider}/{new_model}".strip("/")
             conn.execute(
-                "UPDATE workers SET provider = ?, model = ?, reasoning_effort = ?, updated_at = ? WHERE id = ?",
-                (new_provider, new_model, new_effort, _now(), row["id"]),
+                "UPDATE workers SET provider = ?, model = ?, reasoning_effort = ?, target_label = ?, updated_at = ? WHERE id = ?",
+                (new_provider, new_model, new_effort, w_target_label, _now(), row["id"]),
             )
             self._bump_swarm_rev(conn, swarm_id)
             conn.commit()
@@ -1204,18 +1289,26 @@ class SwarmEngine:
             settings = self.store.load_settings()
             role_spec = find_role(settings, role_id)
             toolsets = resolve_toolsets_for_role(role_spec)
-            relaunch_info = self._launch_worker_subagent(
+            t_profile = w_target_label.removeprefix("profile:") if w_target_type == "profile" else str(role_spec.get("target_profile") or "")
+            t_ext = w_target_label.removeprefix("ext:") if w_target_type == "external" else str(role_spec.get("external_adapter") or "")
+            relaunch_info = self._dispatch_worker_run(
                 swarm_id=swarm_id,
                 worker_id=worker_id,
                 name=clean_name,
                 role_spec=role_spec,
                 piece=piece,
                 brief=brief,
+                channel=channel,
+                brief_seq=msg["seq"],
+                cwd=swarm_cwd,
+                target_type=w_target_type,
+                target_profile=t_profile,
+                external_adapter=t_ext,
+                external_command=str(role_spec.get("external_command") or ""),
                 provider=new_provider,
                 model=new_model,
-                channel=channel,
+                reasoning_effort=new_effort,
                 toolsets=toolsets,
-                brief_seq=msg["seq"],
                 extra_context=f"Model was switched to {label}. Continue or complete your assignment cleanly.",
             )
 
@@ -1229,16 +1322,16 @@ class SwarmEngine:
         self,
         swarm_id: str,
         name: str,
-        instruction: str,
+        instruction: str = "",
         *,
         provider: str | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
-        """Assign a new task or follow-up turn to an existing waiting/done worker (or steer if working)."""
+        """Assign a new task or follow-up turn to an existing waiting/done/failed worker (or steer if working)."""
         clean_name = name.strip().lower()
         text = (instruction or "").strip()
-        if not text:
-            raise ValueError("Instruction cannot be empty.")
+        settings = self.store.load_settings()
+        max_concurrent = int((settings.get("defaults") or {}).get("max_concurrent_workers", 4))
         conn = self.store.connect()
         try:
             row = conn.execute(
@@ -1248,17 +1341,36 @@ class SwarmEngine:
                 raise ValueError(f"Unknown worker {clean_name!r}.")
             if row["status"] == "killed":
                 raise ValueError(f"Worker {clean_name!r} is killed.")
+            swarm_row = conn.execute("SELECT cwd FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
+            swarm_cwd = (swarm_row["cwd"] if swarm_row else "") or ""
             worker_id = row["id"]
             status = row["status"]
             role_id = row["role_id"]
             piece = row["piece"]
             channel = row["channel"]
+            effort = row["reasoning_effort"] or ""
+            keys = row.keys()
+            w_target_type = (row["target_type"] if "target_type" in keys else "model") or "model"
+            w_target_label = (row["target_label"] if "target_label" in keys else "") or ""
+            if not text:
+                text = (row["brief"] or "").strip()
+            if not text:
+                raise ValueError("Instruction cannot be empty.")
+            if status != "working":
+                active_working = conn.execute(
+                    "SELECT COUNT(*) AS c FROM workers WHERE swarm_id = ? AND status = 'working'", (swarm_id,)
+                ).fetchone()["c"]
+                if active_working >= max_concurrent:
+                    raise ValueError(
+                        f"Max concurrent working bots ({max_concurrent}) reached. Wait for one to finish or raise the limit in Settings → Plugins → Swarm."
+                    )
             w_provider = row["provider"] if provider is None else provider.strip()
             w_model = row["model"] if model is None else model.strip()
             if provider is not None or model is not None:
+                new_label = f"{w_provider}/{w_model}".strip("/") if w_target_type == "model" else w_target_label
                 conn.execute(
-                    "UPDATE workers SET provider = ?, model = ?, updated_at = ? WHERE id = ?",
-                    (w_provider, w_model, _now(), worker_id),
+                    "UPDATE workers SET provider = ?, model = ?, target_label = ?, updated_at = ? WHERE id = ?",
+                    (w_provider, w_model, new_label, _now(), worker_id),
                 )
                 conn.commit()
         finally:
@@ -1274,21 +1386,28 @@ class SwarmEngine:
         if status == "working":
             return {"worker": self.get_worker(swarm_id, clean_name), "mode": "steered", "seq": msg["seq"]}
 
-        settings = self.store.load_settings()
         role_spec = find_role(settings, role_id)
         toolsets = resolve_toolsets_for_role(role_spec)
-        exec_info = self._launch_worker_subagent(
+        t_profile = w_target_label.removeprefix("profile:") if w_target_type == "profile" else str(role_spec.get("target_profile") or "")
+        t_ext = w_target_label.removeprefix("ext:") if w_target_type == "external" else str(role_spec.get("external_adapter") or "")
+        exec_info = self._dispatch_worker_run(
             swarm_id=swarm_id,
             worker_id=worker_id,
             name=clean_name,
             role_spec=role_spec,
             piece=piece,
             brief=text,
+            channel=channel,
+            brief_seq=msg["seq"],
+            cwd=swarm_cwd,
+            target_type=w_target_type,
+            target_profile=t_profile,
+            external_adapter=t_ext,
+            external_command=str(role_spec.get("external_command") or ""),
             provider=w_provider,
             model=w_model,
-            channel=channel,
+            reasoning_effort=effort,
             toolsets=toolsets,
-            brief_seq=msg["seq"],
         )
         return {"worker": self.get_worker(swarm_id, clean_name), "mode": "launched", "seq": msg["seq"], "execution": exec_info}
 
