@@ -450,6 +450,26 @@ class SwarmEngine:
         _broadcast("changed", {"swarm_id": swarm_id, "reason": "plan.updated"})
         return self.get_swarm_snapshot(swarm_id)
 
+    def attach_coordinator_session(self, swarm_id: str, session_id: str) -> dict[str, Any]:
+        sid = (session_id or "").strip()
+        if not sid:
+            raise ValueError("coordinator_session_id cannot be empty.")
+        conn = self.store.connect()
+        try:
+            row = conn.execute("SELECT id FROM swarms WHERE id = ?", (swarm_id,)).fetchone()
+            if not row:
+                raise ValueError(f"Unknown swarm: {swarm_id}")
+            conn.execute(
+                "UPDATE swarms SET coordinator_session_id = ? WHERE id = ?",
+                (sid, swarm_id),
+            )
+            self._bump_swarm_rev(conn, swarm_id)
+            conn.commit()
+        finally:
+            conn.close()
+        _broadcast("changed", {"swarm_id": swarm_id, "reason": "coordinator.attached"})
+        return self.get_swarm_snapshot(swarm_id)
+
     def set_swarm_status(self, swarm_id: str, status: str, summary: str = "") -> dict[str, Any]:
         if status not in {"active", "done", "archived"}:
             raise ValueError(f"Invalid swarm status: {status!r}")

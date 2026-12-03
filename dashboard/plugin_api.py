@@ -130,6 +130,10 @@ async def patch_swarm(swarm_id: str, request: Request) -> dict[str, Any]:
             )
         if body.get("title"):
             snap = await asyncio.to_thread(eng.update_swarm_title, swarm_id, str(body["title"]), body.get("goal_line"))
+        if body.get("coordinator_session_id"):
+            snap = await asyncio.to_thread(
+                eng.attach_coordinator_session, swarm_id, str(body["coordinator_session_id"])
+            )
         if body.get("status"):
             snap = await asyncio.to_thread(
                 eng.set_swarm_status, swarm_id, str(body["status"]), str(body.get("done_summary") or "")

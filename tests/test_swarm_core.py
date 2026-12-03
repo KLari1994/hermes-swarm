@@ -244,6 +244,9 @@ class SwarmCoreTest(unittest.TestCase):
         self.assertIn("@verifier", md)
         self.assertIn("All tests green", md)
 
+        attached = self.engine.attach_coordinator_session(snap["id"], "local-sess-123")
+        self.assertEqual(attached["coordinator"]["session_id"], "local-sess-123")
+
 
 if __name__ == "__main__":
     unittest.main()

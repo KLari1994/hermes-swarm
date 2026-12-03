@@ -34,6 +34,8 @@ const $backendError = atom(null)
 const $liveModels = atom(null)
 const $modelsLoading = atom(false)
 const $highlightSeq = atom(null)
+const $coordLive = atom({}) // swarm_id -> { runtimeId, storedId, busy, statusText, updatedAt }
+const $emptyObj = atom({})
 
 let CTX = null
 
@@ -772,16 +774,95 @@ function openSwarmSettings(subpage) {
 function buildKickoffPrompt(swarm) {
   const rosterNote = (swarm.workers && swarm.workers.length)
     ? ` Pre-planned bots already on the roster: ${swarm.workers.map(w => `@${w.name} (${w.role_id}: ${w.piece})`).join(', ')} — launch them with swarm_assign_worker or adjust as needed.`
-    : ' Split the goal into non-colliding pieces and launch workers with swarm_add_worker.'
+    : ' Split the goal into 2–4 non-colliding pieces and immediately spawn workers with swarm_add_worker(swarm_id="' + swarm.id + '", launch=true).'
   return (
-    `Load the hermes-swarm:swarm skill and coordinate swarm ${swarm.id} ("${swarm.goal.title}"` +
-    (swarm.goal.line ? ` — ${swarm.goal.line}` : '') +
-    `). Check swarm_list_models to respect my Settings → Plugins → Swarm role-to-model assignments.${rosterNote} Keep swarm_update_plan current and report back when verified.`
+    `You are the Swarm Coordinator for swarm \`${swarm.id}\`: "${swarm.goal.title}"` +
+    (swarm.goal.line ? ` (${swarm.goal.line})` : '') +
+    `.\n\nFollow these steps immediately:\n` +
+    `1. Call \`swarm_list_models\` to inspect the user's configured role-to-model assignments.\n` +
+    `2. ${rosterNote.trim()}\n` +
+    `3. Call \`swarm_update_plan\` with clear outcome threads so the Swarm Overview reflects the plan.\n` +
+    `4. Use \`swarm_wait\` / \`swarm_read_board\` to collect worker results, run a verifier if code changed, mark the swarm done with \`swarm_update_plan(status="done", done_summary="...")\`, and summarize everything clearly.`
   )
 }
 
-async function launchKickoffInChat(swarm) {
+function setCoordLive(swarmId, patch) {
+  const cur = $coordLive.get() || {}
+  const prev = cur[swarmId] || {}
+  $coordLive.set({ ...cur, [swarmId]: { ...prev, ...patch, updatedAt: Date.now() } })
+}
+
+async function launchKickoffInChat(swarm, settings) {
   const prompt = buildKickoffPrompt(swarm)
+  const roles = (settings && settings.roles) || ($stateData.get()?.settings?.roles) || []
+  const coordRole = roles.find(r => r.id === 'coordinator') || {}
+  const provider = (coordRole.provider || swarm.coordinator?.provider || '').trim()
+  const model = (coordRole.model || swarm.coordinator?.model || '').trim()
+  const effort = (coordRole.reasoning_effort || '').trim()
+
+  // Primary path: spin up a dedicated real Coordinator session via Hermes Gateway JSON-RPC
+  // so launching works directly from the /swarm page (no mounted chat composer needed!).
+  if (host && typeof host.request === 'function') {
+    try {
+      setCoordLive(swarm.id, { busy: true, statusText: 'Starting Coordinator session…' })
+      const createParams = {
+        title: `Swarm: ${String(swarm.goal?.title || swarm.title || swarm.id).slice(0, 64)}`,
+        source: 'gui',
+      }
+      if (provider) createParams.provider = provider
+      if (model) createParams.model = model
+      if (effort) createParams.reasoning_effort = effort
+      if (swarm.cwd) createParams.cwd = swarm.cwd
+
+      let created
+      try {
+        created = await host.request('session.create', createParams)
+      } catch (createErr) {
+        if (createParams.provider || createParams.model) {
+          const fallbackParams = { title: createParams.title, source: 'gui' }
+          if (createParams.cwd) fallbackParams.cwd = createParams.cwd
+          created = await host.request('session.create', fallbackParams)
+        } else {
+          throw createErr
+        }
+      }
+      const runtimeId = created && created.session_id
+      const storedId = (created && created.stored_session_id) || runtimeId
+      if (!runtimeId) throw new Error('Gateway did not return a session_id')
+
+      setCoordLive(swarm.id, {
+        runtimeId,
+        storedId,
+        busy: true,
+        statusText: `Coordinator (${formatModelBadge(provider, model)}) planning & spawning bots…`,
+      })
+
+      if (CTX) {
+        CTX.rest(`/swarms/${encodeURIComponent(swarm.id)}`, {
+          method: 'PATCH',
+          body: { coordinator_session_id: storedId },
+        }).catch(() => {})
+      }
+
+      await host.request('prompt.submit', {
+        session_id: runtimeId,
+        text: prompt,
+      })
+
+      haptic?.('tap')
+      host.notify({
+        kind: 'success',
+        message: `Coordinator launched on ${formatModelBadge(provider, model)}! Watch bots appear live on the deck.`,
+      })
+      fetchState(swarm.id)
+      return true
+    } catch (err) {
+      setCoordLive(swarm.id, { busy: false, statusText: `Launch error: ${err?.message || err}` })
+      host.notifyError?.(err, 'Could not auto-launch Coordinator session')
+    }
+  }
+
+  // Fallback: try mounted composer or clipboard
   try {
     if (host.composer && typeof host.composer.submit === 'function') {
       const sid = host.state?.focusedSessionId?.get?.() ?? null
@@ -791,18 +872,10 @@ async function launchKickoffInChat(swarm) {
         host.notify({ kind: 'success', message: `Launched swarm "${swarm.goal.title}" in active Hermes chat!` })
         return true
       }
-      if (typeof host.composer.insertText === 'function') {
-        const inserted = await host.composer.insertText(null, prompt, { mode: 'block' })
-        if (inserted) {
-          host.composer.focus?.(null)
-          host.notify({ kind: 'info', message: 'Kickoff prompt placed in your chat composer — press Enter to start!' })
-          return true
-        }
-      }
     }
   } catch (_) {}
   await CTX?.os?.writeClipboard?.(prompt)
-  host.notify({ kind: 'info', message: 'Kickoff prompt copied to clipboard — paste into any Hermes chat to launch!' })
+  host.notify({ kind: 'info', message: 'Kickoff prompt copied to clipboard — paste into a Hermes chat to start.' })
   return false
 }
 
@@ -1303,7 +1376,7 @@ function NewSwarmForm({ settings, onCreated, onCancel }) {
         $selectedSwarmId.set(res.swarm.id)
         await fetchState(res.swarm.id)
         if (launchChat) {
-          await launchKickoffInChat(res.swarm)
+          await launchKickoffInChat(res.swarm, settings)
         } else {
           host.notify({ kind: 'success', message: `Swarm "${res.swarm.title}" created.` })
         }
@@ -1402,9 +1475,18 @@ function NewSwarmForm({ settings, onCreated, onCancel }) {
 
 // ── Live Pixel Swarm Stage (Visual Crew Floorplan) ───────────────────────────
 
-function PixelSwarmStage({ swarm, roles, onSelectBot }) {
+function PixelSwarmStage({ swarm, roles, settings, onSelectBot }) {
   const workers = swarm.workers || []
   const messages = swarm.messages || []
+  const coordLiveMap = useValue($coordLive)
+  const busyBySession = useValue((host && host.state && host.state.busyBySession) || $emptyObj) || {}
+  const live = (coordLiveMap && coordLiveMap[swarm.id]) || null
+  const coordSessionId = (live && live.storedId) || (swarm.coordinator && swarm.coordinator.session_id) || ''
+  const coordBusy = Boolean(
+    (live && live.busy) ||
+    (live && live.runtimeId && busyBySession[live.runtimeId]) ||
+    (coordSessionId && busyBySession[coordSessionId])
+  )
 
   const latestByBot = useMemo(() => {
     const map = {}
@@ -1414,31 +1496,62 @@ function PixelSwarmStage({ swarm, roles, onSelectBot }) {
     return map
   }, [messages])
 
+  const coordStatus =
+    swarm.status === 'done'
+      ? 'done'
+      : (coordBusy || swarm.worker_counts?.working)
+        ? 'working'
+        : 'waiting'
+
+  const openCoordChat = () => {
+    if (coordSessionId && host && typeof host.openSession === 'function') {
+      host.openSession(coordSessionId)
+    }
+  }
+
   return h('div', { className: 'hs-stage hs-col', style: { gap: '12px' } },
     h('div', { className: 'hs-between hs-wrap' },
       h('div', { className: 'hs-row' },
         h(NousGirlSprite, {
-          size: 38,
+          size: 40,
           role: 'coordinator',
-          status: swarm.status === 'done' ? 'done' : (swarm.worker_counts?.working ? 'working' : 'waiting'),
+          status: coordStatus,
           roles,
           seed: `coord-${swarm.id}`,
         }),
-        h('div', { className: 'hs-col', style: { gap: '1px' } },
-          h('div', { className: 'hs-row', style: { gap: '6px' } },
+        h('div', { className: 'hs-col', style: { gap: '2px' } },
+          h('div', { className: 'hs-row hs-wrap', style: { gap: '6px' } },
             h('strong', { style: { fontSize: '13px' } }, 'Coordinator Deck'),
             h('span', { className: 'hs-pill hs-mono hs-pill-role', style: { '--hs-hue': hueForRole('coordinator', roles) } },
               formatModelBadge(swarm.coordinator?.provider, swarm.coordinator?.model)
+            ),
+            coordBusy && h('span', { className: 'hs-pill hs-pill-working' },
+              h('span', { className: 'hs-dot hs-dot-working' }),
+              'active'
             )
           ),
           h('div', { className: 'hs-muted', style: { fontSize: '11.5px' } },
-            workers.length
-              ? `${workers.length} specialist sprite(s) assigned — click any bot to inspect, steer, or switch her model`
-              : 'Waiting for workers to join the deck…'
+            (live && live.statusText)
+              ? live.statusText
+              : workers.length
+                ? `${workers.length} specialist sprite(s) assigned — click any bot to inspect, steer, or switch her model`
+                : 'No coordinator session running yet — click Launch Coordinator to spin up workers.'
           )
         )
       ),
-      h('span', { className: 'hs-pill hs-mono' }, `Board #${swarm.head_seq || 0}`)
+      h('div', { className: 'hs-row hs-wrap', style: { gap: '6px' } },
+        coordSessionId && h('button', {
+          type: 'button',
+          className: 'hs-btn',
+          onClick: openCoordChat,
+        }, iconEl('comment', 12), 'Open Coordinator Chat'),
+        (!coordBusy && workers.length === 0 && swarm.status !== 'done') && h('button', {
+          type: 'button',
+          className: 'hs-btn hs-btn-primary',
+          onClick: () => launchKickoffInChat(swarm, settings),
+        }, iconEl('rocket', 12), 'Launch Coordinator'),
+        h('span', { className: 'hs-pill hs-mono' }, `Board #${swarm.head_seq || 0}`)
+      )
     ),
 
     workers.length > 0 && h('div', { className: 'hs-stage-grid' },
@@ -1513,8 +1626,8 @@ function OverviewTab({ swarm, settings, onSelectBot }) {
           h('span', { className: statusPillClass(swarm.status === 'done' ? 'done' : wc.working ? 'working' : 'waiting') },
             swarm.status === 'done' ? 'Completed' : `${wc.working || 0} working · ${wc.done || 0}/${liveTotal} done`
           ),
-          h('button', { type: 'button', className: 'hs-btn hs-btn-primary', onClick: () => launchKickoffInChat(swarm) },
-            iconEl('rocket', 12), 'Send Kickoff to Chat'
+          h('button', { type: 'button', className: 'hs-btn hs-btn-primary', onClick: () => launchKickoffInChat(swarm, settings) },
+            iconEl('rocket', 12), 'Launch Coordinator'
           )
         )
       ),
@@ -1534,7 +1647,7 @@ function OverviewTab({ swarm, settings, onSelectBot }) {
     ),
 
     // Live Pixel Nous Girl Swarm Stage!
-    h(PixelSwarmStage, { swarm, roles, onSelectBot }),
+    h(PixelSwarmStage, { swarm, roles, settings, onSelectBot }),
 
     // Attention / Blockers
     (swarm.attention && swarm.attention.length > 0) && h('div', { className: 'hs-col', style: { gap: '8px' } },
@@ -2484,6 +2597,27 @@ export default {
 
     ctx.onEvent(`plugin.${PLUGIN_ID}.changed`, () => fetchState())
     ctx.onEvent(`plugin.${PLUGIN_ID}.settings.updated`, () => fetchState())
+
+    // Mirror live Coordinator session activity right onto the Coordinator Deck
+    ctx.onEvent('*', ev => {
+      if (!ev || !ev.session_id) return
+      const liveMap = $coordLive.get() || {}
+      for (const [swarmId, info] of Object.entries(liveMap)) {
+        if (!info || (info.runtimeId !== ev.session_id && info.storedId !== ev.session_id)) continue
+        if (ev.type === 'tool.progress' || ev.type === 'tool.start') {
+          const tname = ev.payload?.tool || ev.payload?.name || 'tool'
+          setCoordLive(swarmId, { busy: true, statusText: `Coordinator running ${tname}…` })
+          if (String(tname).startsWith('swarm_')) fetchState(swarmId)
+        } else if (ev.type === 'message.start') {
+          setCoordLive(swarmId, { busy: true, statusText: 'Coordinator thinking…' })
+        } else if (ev.type === 'message.complete') {
+          setCoordLive(swarmId, { busy: false, statusText: 'Coordinator turn complete — click Open Coordinator Chat for summary.' })
+          fetchState(swarmId)
+        } else if (ev.type === 'error') {
+          setCoordLive(swarmId, { busy: false, statusText: `Coordinator error: ${ev.payload?.message || 'see chat'}` })
+        }
+      }
+    })
 
     let lastRev = -1
     const poll = async () => {
