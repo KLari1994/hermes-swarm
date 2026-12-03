@@ -1,0 +1,249 @@
+"""Unit tests for Hermes Swarm core engine, storage, settings, subagent bridge, tools, and CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from swarm_core.cli import slash_handler
+from swarm_core.engine import SwarmEngine, extract_mentions, validate_worker_name
+from swarm_core.roles import default_settings, find_role
+from swarm_core.storage import SwarmStore
+from swarm_core import tools as swarm_tools
+
+
+class _FakeHandle:
+    def __init__(self, subagent_id: str, provider: str | None, model: str | None):
+        self.subagent_id = subagent_id
+        self.provider = provider
+        self.model = model
+
+    def to_dict(self):
+        return {"subagent_id": self.subagent_id, "provider": self.provider, "model": self.model}
+
+
+class _FakeLifecycle:
+    """Deterministic in-memory stand-in for Hermes SubagentLifecycleService."""
+
+    def __init__(self, *, hold_event: threading.Event | None = None, fail: bool = False):
+        self.launched: list[dict] = []
+        self.steered: list[tuple[str, str]] = []
+        self.cancelled: list[tuple[str, str]] = []
+        self.hold_event = hold_event
+        self.fail = fail
+        self._counter = 0
+
+    def launch(self, req: dict):
+        self._counter += 1
+        self.launched.append(dict(req))
+        return _FakeHandle(f"sub-{self._counter}", req.get("provider"), req.get("model"))
+
+    def wait(self, handle):
+        if self.hold_event is not None:
+            self.hold_event.wait(timeout=3.0)
+
+    def result(self, handle):
+        if self.fail:
+            return SimpleNamespace(
+                terminal_state=SimpleNamespace(value="FAILED"),
+                summary=None,
+                error_message="Simulated rate limit",
+                usage_metadata={"api_calls": 1},
+                tool_execution_summary={"duration_seconds": 0.2},
+            )
+        return SimpleNamespace(
+            terminal_state=SimpleNamespace(value="SUCCEEDED"),
+            summary=f"Completed work for {handle.subagent_id}",
+            error_message=None,
+            usage_metadata={"api_calls": 3},
+            tool_execution_summary={"duration_seconds": 1.4},
+        )
+
+    def steer(self, handle, text: str) -> bool:
+        self.steered.append((handle.subagent_id, text))
+        return True
+
+    def cancel(self, handle, *, reason: str):
+        self.cancelled.append((handle.subagent_id, reason))
+        if self.hold_event is not None:
+            self.hold_event.set()
+        return SimpleNamespace(accepted=True)
+
+
+class SwarmCoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmpdir.name)
+        os.environ["HERMES_SWARM_DATA_DIR"] = str(self.data_dir)
+        self.store = SwarmStore(self.data_dir)
+        self.engine = SwarmEngine(self.store)
+
+    def tearDown(self) -> None:
+        os.environ.pop("HERMES_SWARM_DATA_DIR", None)
+        self.tmpdir.cleanup()
+
+    def test_worker_name_and_mentions(self):
+        self.assertEqual(validate_worker_name("Parser_1"), "parser_1")
+        with self.assertRaises(ValueError):
+            validate_worker_name("coordinator")
+        with self.assertRaises(ValueError):
+            validate_worker_name("all")
+        with self.assertRaises(ValueError):
+            validate_worker_name("bad name!")
+        self.assertEqual(extract_mentions("@parser check #3 with @verifier and @#ui"), ["parser", "verifier", "#ui"])
+
+    def test_settings_role_model_routing_and_custom_role(self):
+        s = default_settings()
+        s["roles"].append({
+            "id": "security",
+            "label": "Security Auditor",
+            "provider": "anthropic",
+            "model": "claude-opus-4",
+            "toolset_preset": "research",
+            "instructions": "Audit auth boundaries.",
+        })
+        saved = self.engine.update_settings(s)
+        sec = find_role(saved, "security")
+        self.assertEqual(sec["provider"], "anthropic")
+        self.assertEqual(sec["model"], "claude-opus-4")
+        self.assertFalse(sec["builtin"])
+
+        # Sync model catalog and verify credential-free fields survive
+        self.engine.sync_models({
+            "provider": "openrouter",
+            "model": "google/gemini-2.5-pro",
+            "providers": [
+                {
+                    "slug": "openrouter",
+                    "name": "OpenRouter",
+                    "authenticated": True,
+                    "is_current": True,
+                    "api_key": "SHOULD_BE_STRIPPED",
+                    "models": ["google/gemini-2.5-pro", {"id": "anthropic/claude-sonnet-4", "featured": True}],
+                }
+            ],
+        })
+        raw_cache = json.loads(self.store.model_cache_path.read_text(encoding="utf-8"))
+        self.assertNotIn("SHOULD_BE_STRIPPED", json.dumps(raw_cache))
+        models = self.engine.get_models()
+        self.assertTrue(any(p["slug"] == "openrouter" for p in models["providers"]))
+
+    def test_subagent_launch_steer_switch_and_auto_done(self):
+        hold = threading.Event()
+        lifecycle = _FakeLifecycle(hold_event=hold)
+        self.engine.bind_context(SimpleNamespace(subagent_lifecycle=lifecycle, session_cwd=lambda: "/tmp/demo"))
+
+        # Configure builder role to use a specific provider/model
+        s = self.engine.get_settings()
+        for r in s["roles"]:
+            if r["id"] == "builder":
+                r["provider"] = "openai-codex"
+                r["model"] = "gpt-5.4"
+        self.engine.update_settings(s)
+
+        swarm = self.engine.create_swarm("Refactor parser", goal_line="Split lexer and parser cleanly")
+        sid = swarm["id"]
+
+        res = self.engine.add_worker(
+            sid,
+            name="parser",
+            role="builder",
+            piece="Own src/parser.py",
+            brief="Fix all three failing parser tests.",
+            launch=True,
+        )
+        self.assertTrue(res["execution"]["launched"])
+        self.assertEqual(lifecycle.launched[0]["provider"], "openai-codex")
+        self.assertEqual(lifecycle.launched[0]["model"], "gpt-5.4")
+
+        # Posting an @mention steers the live running worker
+        post = self.engine.post_board_message(sid, author="user", body="@parser prioritize test_nested first")
+        self.assertEqual(post["steered_count"], 1)
+        self.assertEqual(len(lifecycle.steered), 1)
+        self.assertIn("prioritize test_nested", lifecycle.steered[0][1])
+
+        # Release worker to finish and wait briefly for watcher thread
+        hold.set()
+        for _ in range(40):
+            snap = self.engine.get_swarm_snapshot(sid)
+            w = snap["workers"][0]
+            if w["status"] == "done":
+                break
+            time.sleep(0.05)
+
+        snap = self.engine.get_swarm_snapshot(sid)
+        w = snap["workers"][0]
+        self.assertEqual(w["status"], "done")
+        self.assertEqual(w["api_calls"], 3)
+        self.assertIn("Completed work", w["summary"])
+        # Auto-posted [done] message should be on the board
+        self.assertTrue(any(m["is_done"] and m["author"] == "parser" for m in snap["messages"]))
+
+        # Switch worker model live
+        sw = self.engine.switch_worker_model(sid, "parser", provider="anthropic", model="claude-sonnet-4")
+        self.assertEqual(sw["worker"]["provider"], "anthropic")
+        self.assertEqual(sw["worker"]["model"], "claude-sonnet-4")
+
+        # Kill worker
+        killed = self.engine.kill_worker(sid, "parser", reason="Task complete")
+        self.assertTrue(killed["killed"])
+        self.assertEqual(killed["worker"]["status"], "killed")
+
+    def test_tools_and_slash_command(self):
+        # Reset singleton so tools use this test's HERMES_SWARM_DATA_DIR
+        from swarm_core import engine as eng_mod
+
+        eng_mod._ENGINE = self.engine
+        created = json.loads(swarm_tools.HANDLERS["swarm_create"]({"title": "Ship v2 API", "goal_line": "Build & verify"}))
+        self.assertTrue(created["ok"])
+        sid = created["swarm_id"]
+
+        added = json.loads(swarm_tools.HANDLERS["swarm_add_worker"]({
+            "swarm_id": sid,
+            "name": "verifier",
+            "role": "verifier",
+            "piece": "Run integration suite",
+            "brief": "Verify all endpoints pass.",
+            "launch": False,
+        }))
+        self.assertTrue(added["ok"])
+
+        status = json.loads(swarm_tools.HANDLERS["swarm_status"]({"swarm_id": sid}))
+        self.assertEqual(len(status["workers"]), 1)
+
+        slash_out = slash_handler("status")
+        self.assertIn("Ship v2 API", slash_out)
+        self.assertIn("@verifier", slash_out)
+
+        roles_out = slash_handler("roles")
+        self.assertIn("Builder / Coder", roles_out)
+
+    def test_templates_and_markdown_export(self):
+        snap = self.engine.create_swarm(
+            "Launch feature X",
+            goal_line="End-to-end build & test",
+            template_id="feature-build",
+        )
+        names = [w["name"] for w in snap["workers"]]
+        self.assertEqual(names, ["architect", "core", "surface", "verifier"])
+        self.engine.post_board_message(snap["id"], author="verifier", body="@coordinator [done] All tests green")
+        md = self.engine.export_swarm_markdown(snap["id"])
+        self.assertIn("# Swarm Report: Launch feature X", md)
+        self.assertIn("@architect", md)
+        self.assertIn("@verifier", md)
+        self.assertIn("All tests green", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

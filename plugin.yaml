@@ -1,0 +1,26 @@
+name: hermes-swarm
+version: 0.1.0
+manifest_version: 2
+api_version: 1
+requires_hermes: ">=0.22.5"
+description: >-
+  Antigravity-inspired multi-agent Swarm Control Center for Hermes Agent & Desktop:
+  run model-agnostic worker bots in parallel on a shared message board, inspect every
+  bot and its assigned piece live, and configure who handles what across all your
+  available Hermes models.
+author: Kelcee Lari
+license: MIT
+homepage: https://github.com/KLari1994/hermes-swarm
+tags: [swarm, multi-agent, desktop, models, orchestration]
+provides_tools:
+  - swarm_create
+  - swarm_add_worker
+  - swarm_status
+  - swarm_post_message
+  - swarm_read_board
+  - swarm_wait
+  - swarm_assign_worker
+  - swarm_switch_model
+  - swarm_kill_worker
+  - swarm_update_plan
+  - swarm_list_models
