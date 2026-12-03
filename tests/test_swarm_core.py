@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import sys
@@ -23,42 +24,65 @@ from swarm_core.storage import SwarmStore
 from swarm_core import tools as swarm_tools
 
 
+_FAKE_PARENT_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar("fake_parent_session", default=None)
+
+
 class _FakeHandle:
-    def __init__(self, subagent_id: str, provider: str | None, model: str | None):
+    def __init__(self, subagent_id: str, provider: str | None, model: str | None, parent_session_id: str | None = None):
         self.subagent_id = subagent_id
         self.provider = provider
         self.model = model
+        self.parent_session_id = parent_session_id
 
     def to_dict(self):
         return {"subagent_id": self.subagent_id, "provider": self.provider, "model": self.model}
 
 
 class _FakeLifecycle:
-    """Deterministic in-memory stand-in for Hermes SubagentLifecycleService."""
+    """Deterministic stand-in for Hermes SubagentLifecycleService, enforcing ContextVar parent check."""
 
-    def __init__(self, *, hold_event: threading.Event | None = None, fail: bool = False):
+    def __init__(self, *, hold_event: threading.Event | None = None, fail: bool = False, enforce_context: bool = False):
         self.launched: list[dict] = []
         self.steered: list[tuple[str, str]] = []
         self.cancelled: list[tuple[str, str]] = []
         self.hold_event = hold_event
         self.fail = fail
+        self.enforce_context = enforce_context
         self._counter = 0
+
+    def _check_parent(self, handle) -> bool:
+        if not self.enforce_context:
+            return True
+        return _FAKE_PARENT_CV.get() == handle.parent_session_id
 
     def launch(self, req: dict):
         self._counter += 1
         self.launched.append(dict(req))
-        return _FakeHandle(f"sub-{self._counter}", req.get("provider"), req.get("model"))
+        return _FakeHandle(f"sub-{self._counter}", req.get("provider"), req.get("model"), _FAKE_PARENT_CV.get())
 
     def wait(self, handle):
+        if not self._check_parent(handle):
+            return SimpleNamespace(completed=True, diagnostic="UNKNOWN_HANDLE")
         if self.hold_event is not None:
             self.hold_event.wait(timeout=3.0)
+        return SimpleNamespace(completed=True, diagnostic=None)
 
     def result(self, handle):
+        if not self._check_parent(handle):
+            return SimpleNamespace(
+                terminal_state=SimpleNamespace(value="UNKNOWN"),
+                summary=None,
+                error_message=None,
+                error_classification="UNKNOWN_HANDLE",
+                usage_metadata={},
+                tool_execution_summary={},
+            )
         if self.fail:
             return SimpleNamespace(
                 terminal_state=SimpleNamespace(value="FAILED"),
                 summary=None,
                 error_message="Simulated rate limit",
+                error_classification="FAILED",
                 usage_metadata={"api_calls": 1},
                 tool_execution_summary={"duration_seconds": 0.2},
             )
@@ -66,15 +90,20 @@ class _FakeLifecycle:
             terminal_state=SimpleNamespace(value="SUCCEEDED"),
             summary=f"Completed work for {handle.subagent_id}",
             error_message=None,
+            error_classification=None,
             usage_metadata={"api_calls": 3},
             tool_execution_summary={"duration_seconds": 1.4},
         )
 
     def steer(self, handle, text: str) -> bool:
+        if not self._check_parent(handle):
+            return False
         self.steered.append((handle.subagent_id, text))
         return True
 
     def cancel(self, handle, *, reason: str):
+        if not self._check_parent(handle):
+            return SimpleNamespace(accepted=False)
         self.cancelled.append((handle.subagent_id, reason))
         if self.hold_event is not None:
             self.hold_event.set()
@@ -141,7 +170,7 @@ class SwarmCoreTest(unittest.TestCase):
 
     def test_subagent_launch_steer_switch_and_auto_done(self):
         hold = threading.Event()
-        lifecycle = _FakeLifecycle(hold_event=hold)
+        lifecycle = _FakeLifecycle(hold_event=hold, enforce_context=True)
         self.engine.bind_context(SimpleNamespace(subagent_lifecycle=lifecycle, session_cwd=lambda: "/tmp/demo"))
 
         # Configure builder role to use a specific provider/model
@@ -155,25 +184,31 @@ class SwarmCoreTest(unittest.TestCase):
         swarm = self.engine.create_swarm("Refactor parser", goal_line="Split lexer and parser cleanly")
         sid = swarm["id"]
 
-        res = self.engine.add_worker(
-            sid,
-            name="parser",
-            role="builder",
-            piece="Own src/parser.py",
-            brief="Fix all three failing parser tests.",
-            launch=True,
-        )
+        # Simulate Hermes binding _ACTIVE_PARENT_AGENT only during the launch tool call,
+        # then resetting it after the tool returns (while watcher/steer run on other threads!).
+        tok = _FAKE_PARENT_CV.set("parent-sess-42")
+        try:
+            res = self.engine.add_worker(
+                sid,
+                name="parser",
+                role="builder",
+                piece="Own src/parser.py",
+                brief="Fix all three failing parser tests.",
+                launch=True,
+            )
+        finally:
+            _FAKE_PARENT_CV.reset(tok)
         self.assertTrue(res["execution"]["launched"])
         self.assertEqual(lifecycle.launched[0]["provider"], "openai-codex")
         self.assertEqual(lifecycle.launched[0]["model"], "gpt-5.4")
 
-        # Posting an @mention steers the live running worker
+        # Steer from a completely unbound context (simulating a FastAPI HTTP thread!)
         post = self.engine.post_board_message(sid, author="user", body="@parser prioritize test_nested first")
         self.assertEqual(post["steered_count"], 1)
         self.assertEqual(len(lifecycle.steered), 1)
         self.assertIn("prioritize test_nested", lifecycle.steered[0][1])
 
-        # Release worker to finish and wait briefly for watcher thread
+        # Release worker to finish and wait briefly for watcher thread (which must still see parent-sess-42!)
         hold.set()
         for _ in range(40):
             snap = self.engine.get_swarm_snapshot(sid)

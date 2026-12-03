@@ -7,6 +7,7 @@ and real model-agnostic worker execution via Hermes's public ``PluginContext.sub
 from __future__ import annotations
 
 import base64
+import contextvars
 import json
 import mimetypes
 import re
@@ -1021,16 +1022,23 @@ class SwarmEngine:
         finally:
             conn.close()
 
+        # Snapshot the active execution Context (including Hermes's _ACTIVE_PARENT_AGENT
+        # and profile/secret scope ContextVars!) so background wait(), result(), steer(),
+        # and cancel() all pass SubagentLifecycleService's parent-session ownership check.
+        watch_ctx = contextvars.copy_context()
+        control_ctx = contextvars.copy_context()
+
         with self._ctx_lock:
             self._live_handles[worker_id] = {
                 "handle": handle,
                 "lifecycle": lifecycle,
                 "started_at": now,
+                "control_ctx": control_ctx,
             }
 
         watcher = threading.Thread(
-            target=self._watch_worker_completion,
-            args=(swarm_id, worker_id, name, channel, lifecycle, handle),
+            target=watch_ctx.run,
+            args=(self._watch_worker_completion, swarm_id, worker_id, name, channel, lifecycle, handle),
             name=f"hermes-swarm-watch-{name}",
             daemon=True,
         )
@@ -1069,8 +1077,11 @@ class SwarmEngine:
         handle: Any,
     ) -> None:
         started = _now()
+        wait_state = None
+        wait_diag = ""
         try:
-            lifecycle.wait(handle)
+            wait_state = lifecycle.wait(handle)
+            wait_diag = getattr(wait_state, "diagnostic", None) or ""
             res = lifecycle.result(handle)
         except Exception as exc:
             res = None
@@ -1079,7 +1090,14 @@ class SwarmEngine:
         else:
             term_val = getattr(res, "terminal_state", None)
             term_state = getattr(term_val, "value", str(term_val or "FAILED")).upper()
-            err_text = getattr(res, "error_message", None) or ""
+            if term_state == "UNKNOWN" and wait_state is not None:
+                ws_val = getattr(wait_state, "state", None)
+                ws_str = getattr(ws_val, "value", str(ws_val or "")).upper()
+                if ws_str and ws_str != "UNKNOWN":
+                    term_state = ws_str
+            err_msg = getattr(res, "error_message", None) or ""
+            err_cls = getattr(res, "error_classification", None) or ""
+            err_text = err_msg or (f"{err_cls}: {wait_diag}".strip(": ") if (err_cls or wait_diag) else "")
 
         with self._ctx_lock:
             self._live_handles.pop(worker_id, None)
@@ -1303,6 +1321,9 @@ class SwarmEngine:
         if not entry:
             return False
         try:
+            ctrl_ctx = entry.get("control_ctx")
+            if ctrl_ctx is not None:
+                return bool(ctrl_ctx.copy().run(entry["lifecycle"].steer, entry["handle"], text))
             return bool(entry["lifecycle"].steer(entry["handle"], text))
         except Exception:
             return False
@@ -1314,7 +1335,11 @@ class SwarmEngine:
         cancelled = False
         if entry:
             try:
-                res = entry["lifecycle"].cancel(entry["handle"], reason=reason)
+                ctrl_ctx = entry.get("control_ctx")
+                if ctrl_ctx is not None:
+                    res = ctrl_ctx.copy().run(lambda: entry["lifecycle"].cancel(entry["handle"], reason=reason))
+                else:
+                    res = entry["lifecycle"].cancel(entry["handle"], reason=reason)
                 cancelled = bool(getattr(res, "accepted", False))
             except Exception:
                 pass
